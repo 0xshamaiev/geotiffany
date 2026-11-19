@@ -19,9 +19,6 @@ export default {
     ...baseConfig.plugins,
     {
       name: 'serialize worker and export create function',
-      resolveImportMeta(property) {
-        return property === 'url' ? 'self.location.href' : null;
-      },
       renderChunk(code) {
         return `\
 import Worker from 'web-worker';
