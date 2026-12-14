@@ -1,6 +1,6 @@
 # geotiffany
 
-Lean GeoTIFF and BigTIFF decoder for browsers and Node, built on web standards. Forked from [geotiff.js](https://github.com/geotiffjs/geotiff.js).
+The modern, ES2025-native successor to [geotiff.js](https://github.com/geotiffjs/geotiff.js): 84% smaller worker bundles (17 KB gzip), 3x-7x faster Deflate/LERC/raster decoding, and native `BigInt` BigTIFF + `Float16Array`, with only 3 runtime dependencies.
 
 ## Highlights
 
