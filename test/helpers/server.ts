@@ -12,8 +12,36 @@ export interface StaticRangeServer {
 
 export async function startStaticRangeServer(rootDir: string): Promise<StaticRangeServer> {
   const server = http.createServer(async (req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Range, If-Match, If-None-Match');
+    res.setHeader(
+      'Access-Control-Expose-Headers',
+      'Accept-Ranges, Content-Range, Content-Length, Content-Type, ETag',
+    );
+
+    if (req.method === 'OPTIONS') {
+      res.statusCode = 204;
+      res.end();
+      return;
+    }
+
     try {
       const reqUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
+      const delayMs = Number(reqUrl.searchParams.get('delay') ?? '0');
+      if (delayMs > 0) {
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, delayMs);
+          req.once('close', () => {
+            clearTimeout(timer);
+            resolve();
+          });
+        });
+        if (req.destroyed || res.destroyed) {
+          return;
+        }
+      }
+
       const relPath = decodeURIComponent(reqUrl.pathname).replace(/^\/+/, '');
       const fullPath = path.resolve(rootDir, relPath);
       if (!fullPath.startsWith(path.resolve(rootDir))) {
@@ -24,9 +52,10 @@ export async function startStaticRangeServer(rootDir: string): Promise<StaticRan
 
       const fileStat = await stat(fullPath);
       const totalSize = fileStat.size;
-      const rangeHeader = req.headers.range;
+      const forceFullFile = reqUrl.searchParams.get('fullFile') === '1';
+      const rangeHeader = forceFullFile ? undefined : req.headers.range;
 
-      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Accept-Ranges', forceFullFile ? 'none' : 'bytes');
 
       if (rangeHeader) {
         const match = rangeHeader.match(/bytes=(\d+)-(\d*)/);
@@ -50,12 +79,20 @@ export async function startStaticRangeServer(rootDir: string): Promise<StaticRan
         res.statusCode = 206;
         res.setHeader('Content-Range', `bytes ${start}-${end}/${totalSize}`);
         res.setHeader('Content-Length', String(end - start + 1));
+        if (req.method === 'HEAD') {
+          res.end();
+          return;
+        }
         createReadStream(fullPath, { start, end }).pipe(res);
         return;
       }
 
       res.statusCode = 200;
       res.setHeader('Content-Length', String(totalSize));
+      if (req.method === 'HEAD') {
+        res.end();
+        return;
+      }
       createReadStream(fullPath).pipe(res);
     } catch {
       res.statusCode = 404;

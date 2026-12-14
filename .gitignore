@@ -5,3 +5,4 @@ docs
 coverage
 .DS_Store
 .idea
+.vitest

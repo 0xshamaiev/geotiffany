@@ -41,9 +41,12 @@ const pixels = await localImage.readRasters();
 
 ```bash
 pnpm install
-pnpm run check       # Biome lint/format + TypeScript 7 typecheck + tsdown build + Vitest
-pnpm run test:watch  # Watch mode in Vitest
-pnpm run test:browser # Browser Mode suite (requires Playwright browser install)
+pnpm exec playwright install chromium webkit
+pnpm run check             # Biome lint/format + TypeScript 7 typecheck + tsdown build + Node tests
+pnpm run test:watch        # Watch mode in Vitest (Node)
+pnpm run test:browser      # Browser Mode suite on src/ (Chromium + WebKit via Playwright)
+pnpm run test:browser:dist # Browser Mode suite on built dist/ bundle (Chromium + WebKit)
+pnpm run test:all          # Build + Node + Browser (src & dist) suites
 ```
 
 ## License

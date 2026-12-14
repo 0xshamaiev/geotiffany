@@ -47,6 +47,8 @@
   "devDependencies": {
     "@biomejs/biome": "^2.6.11",
     "@types/node": "^25.2.0",
+    "@vitest/browser-playwright": "^5.1.2",
+    "playwright": "^1.66.0",
     "tsdown": "^0.23.10",
     "typescript": "7.1.1-rc",
     "vitest": "^5.1.2"
@@ -59,7 +61,8 @@
     "test": "vitest run --project node",
     "test:watch": "vitest --project node",
     "test:browser": "vitest run --project browser",
-    "test:all": "vitest run",
+    "test:browser:dist": "pnpm run build && vitest run --project browser-dist",
+    "test:all": "pnpm run build && vitest run",
     "check": "pnpm run lint && pnpm run typecheck && pnpm run build && pnpm run test"
   },
   "author": "Danylo Shamaiev",
