@@ -14,6 +14,7 @@ import {
   GeoTIFF,
   type GeotiffWriterMetadata,
   globals,
+  makeFetchSource,
   makeFileSource,
   Pool,
   type ReadRGBOptions,
@@ -1662,5 +1663,39 @@ describe('BlockedSource Test', () => {
     ]);
     expect(Array.from(new Uint8Array(result[0]))).toEqual([2, 3]);
     expect(Array.from(new Uint8Array(result[1]))).toEqual([4, 5]);
+  });
+
+  it('Keeps the reason a block request failed', async () => {
+    const reason = new Error('Server responded with full file');
+    const failingSource = new (class extends BaseSource {
+      override async fetchSlice(): Promise<SliceWithData> {
+        throw reason;
+      }
+    })();
+    const blockedSource = new BlockedSource(failingSource, { blockSize: 2 });
+    let error: unknown;
+    try {
+      await blockedSource.fetch([{ offset: 0n, length: 4 }]);
+    } catch (err) {
+      error = err;
+    }
+    expect(error).toBeInstanceOf(AggregateError);
+    const aggError = error as AggregateError;
+    expect(aggError.errors).toEqual([reason]);
+    expect(aggError.message).toBe('Request failed: Server responded with full file');
+  });
+
+  it('Names the HTTP status when a remote request fails', async () => {
+    const source = makeFetchSource(`${staticServer.baseUrl}/data/does-not-exist.tiff`, {
+      blockSize: 1024,
+    });
+    let error: unknown;
+    try {
+      await source.fetch([{ offset: 0n, length: 1024 }]);
+    } catch (err) {
+      error = err;
+    }
+    expect(error).toBeInstanceOf(AggregateError);
+    expect((error as AggregateError).message).toBe('Request failed: Error fetching data: HTTP 404');
   });
 });

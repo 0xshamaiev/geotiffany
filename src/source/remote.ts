@@ -55,7 +55,7 @@ class RemoteSource extends BaseSource {
     });
 
     if (!response.ok) {
-      throw new Error('Error fetching data.');
+      throw new Error(`Error fetching data: HTTP ${response.status}`);
     }
 
     if (response.status === 206) {
@@ -116,7 +116,7 @@ class RemoteSource extends BaseSource {
     });
 
     if (!response.ok) {
-      throw new Error('Error fetching data.');
+      throw new Error(`Error fetching data: HTTP ${response.status}`);
     }
 
     if (response.status === 206) {

@@ -119,8 +119,10 @@ export class BlockedSource extends BaseSource {
       }
     }
 
-    await Promise.allSettled(blockRequests);
-    await Promise.allSettled(missingRequests);
+    const results = [
+      ...(await Promise.allSettled(blockRequests)),
+      ...(await Promise.allSettled(missingRequests)),
+    ];
 
     // Perform retries if a block was interrupted by a previous signal
     const abortedBlockRequests: Promise<void>[] = [];
@@ -140,7 +142,7 @@ export class BlockedSource extends BaseSource {
         }
         abortedBlockRequests.push(req);
       }
-      await Promise.allSettled(abortedBlockRequests);
+      results.push(...(await Promise.allSettled(abortedBlockRequests)));
     }
 
     if (signal?.aborted) {
@@ -155,6 +157,19 @@ export class BlockedSource extends BaseSource {
       return acc;
     }, []);
     if (failedIndices.length > 0) {
+      const reasons = [
+        ...new Set(
+          results
+            .filter((r): r is PromiseRejectedResult => r.status === 'rejected')
+            .map((r) => r.reason),
+        ),
+      ];
+      if (reasons.length > 0) {
+        const messages = reasons.map((r) =>
+          r && typeof r === 'object' && 'message' in r ? String(r.message) : String(r),
+        );
+        throw new AggregateError(reasons, `Request failed: ${messages.join(', ')}`);
+      }
       throw new AggregateError(failedIndices, 'Request failed');
     }
 
