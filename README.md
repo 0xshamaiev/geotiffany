@@ -1,6 +1,6 @@
 # geotiffany
 
-A [geotiff.js](https://github.com/geotiffjs/geotiff.js) fork with modern web standards in mind.
+Lean GeoTIFF and BigTIFF decoder for browsers and Node, built on web standards. Forked from [geotiff.js](https://github.com/geotiffjs/geotiff.js).
 
 ## Highlights
 
