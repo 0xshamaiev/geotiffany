@@ -1119,6 +1119,7 @@ export class GeoTIFFImage {
     ) {
       const targetWidth = width ?? imageWindow[2] - imageWindow[0];
       const targetHeight = height ?? imageWindow[3] - imageWindow[1];
+      const noData = this.getGDALNoData();
       const resampled = interleave
         ? resampleInterleaved(
             valueArrays as TypedArray,
@@ -1128,6 +1129,7 @@ export class GeoTIFFImage {
             targetHeight,
             samples.length,
             resampleMethod,
+            noData,
           )
         : resample(
             valueArrays as TypedArray[],
@@ -1136,6 +1138,7 @@ export class GeoTIFFImage {
             targetWidth,
             targetHeight,
             resampleMethod,
+            noData,
           );
 
       const resampledWithDimensions = resampled as ReadRasterResult;

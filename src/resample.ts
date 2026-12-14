@@ -53,68 +53,122 @@ function lerp(v0: number, v1: number, t: number): number {
   return (1 - t) * v0 + t * v1;
 }
 
+function isNoDataValue(value: number, noData: number, noDataIsNaN: boolean): boolean {
+  return noDataIsNaN ? Number.isNaN(value) : value === noData || Number.isNaN(value);
+}
+
+function bilerpWithNoData(
+  ll: number,
+  hl: number,
+  lh: number,
+  hh: number,
+  tx: number,
+  ty: number,
+  noData: number,
+  noDataIsNaN: boolean,
+): number {
+  const oneMinusTx = 1 - tx;
+  const oneMinusTy = 1 - ty;
+  let weightSum = 0;
+  let valueSum = 0;
+
+  if (!isNoDataValue(ll, noData, noDataIsNaN)) {
+    const w = oneMinusTx * oneMinusTy;
+    weightSum += w;
+    valueSum += ll * w;
+  }
+  if (!isNoDataValue(hl, noData, noDataIsNaN)) {
+    const w = tx * oneMinusTy;
+    weightSum += w;
+    valueSum += hl * w;
+  }
+  if (!isNoDataValue(lh, noData, noDataIsNaN)) {
+    const w = oneMinusTx * ty;
+    weightSum += w;
+    valueSum += lh * w;
+  }
+  if (!isNoDataValue(hh, noData, noDataIsNaN)) {
+    const w = tx * ty;
+    weightSum += w;
+    valueSum += hh * w;
+  }
+
+  return weightSum > 0 ? valueSum / weightSum : noData;
+}
+
 export function resampleBilinear(
   valueArrays: TypedArray[],
   inWidth: number,
   inHeight: number,
   outWidth: number,
   outHeight: number,
+  noData: number | null = null,
 ): TypedArray[] {
-  const relX = inWidth / outWidth;
-  const relY = inHeight / outHeight;
+  const relX = outWidth > 1 ? (inWidth - 1) / (outWidth - 1) : 0;
+  const relY = outHeight > 1 ? (inHeight - 1) / (outHeight - 1) : 0;
   const maxX = inWidth - 1;
   const maxY = inHeight - 1;
+  const hasNoData = noData !== null && noData !== undefined;
+  const noDataIsNaN = hasNoData && Number.isNaN(noData);
 
   return valueArrays.map((array) => {
     const newArray = copyNewSize(array, outWidth, outHeight);
     if (isBigIntTypedArray(array)) {
       const target = newArray as BigIntTypedArray;
+      const bigNoData = hasNoData && !noDataIsNaN ? BigInt(Math.trunc(noData)) : null;
       for (let y = 0; y < outHeight; ++y) {
         const rawY = relY * y;
-        const yl = Math.floor(rawY);
+        const yl = Math.min(Math.floor(rawY), maxY);
         const yh = Math.min(Math.ceil(rawY), maxY);
-        const ty = rawY - yl;
+        const ty = Math.min(Math.max(rawY - yl, 0), 1);
         const rowL = yl * inWidth;
         const rowH = yh * inWidth;
         const outRow = y * outWidth;
 
         for (let x = 0; x < outWidth; ++x) {
           const rawX = relX * x;
-          const xl = Math.floor(rawX);
+          const xl = Math.min(Math.floor(rawX), maxX);
           const xh = Math.min(Math.ceil(rawX), maxX);
-          const tx = rawX - xl;
+          const tx = Math.min(Math.max(rawX - xl, 0), 1);
 
           const ll = Number(array[rowL + xl]);
           const hl = Number(array[rowL + xh]);
           const lh = Number(array[rowH + xl]);
           const hh = Number(array[rowH + xh]);
 
-          target[outRow + x] = BigInt(Math.round(lerp(lerp(ll, hl, tx), lerp(lh, hh, tx), ty)));
+          if (bigNoData !== null) {
+            const res = bilerpWithNoData(ll, hl, lh, hh, tx, ty, noData as number, false);
+            target[outRow + x] = res === noData ? bigNoData : BigInt(Math.round(res));
+          } else {
+            target[outRow + x] = BigInt(Math.round(lerp(lerp(ll, hl, tx), lerp(lh, hh, tx), ty)));
+          }
         }
       }
     } else {
       const target = newArray as NumericTypedArray;
       for (let y = 0; y < outHeight; ++y) {
         const rawY = relY * y;
-        const yl = Math.floor(rawY);
+        const yl = Math.min(Math.floor(rawY), maxY);
         const yh = Math.min(Math.ceil(rawY), maxY);
-        const ty = rawY - yl;
+        const ty = Math.min(Math.max(rawY - yl, 0), 1);
         const rowL = yl * inWidth;
         const rowH = yh * inWidth;
         const outRow = y * outWidth;
 
         for (let x = 0; x < outWidth; ++x) {
           const rawX = relX * x;
-          const xl = Math.floor(rawX);
+          const xl = Math.min(Math.floor(rawX), maxX);
           const xh = Math.min(Math.ceil(rawX), maxX);
-          const tx = rawX - xl;
+          const tx = Math.min(Math.max(rawX - xl, 0), 1);
 
           const ll = array[rowL + xl];
           const hl = array[rowL + xh];
           const lh = array[rowH + xl];
           const hh = array[rowH + xh];
 
-          target[outRow + x] = lerp(lerp(ll, hl, tx), lerp(lh, hh, tx), ty);
+          target[outRow + x] = hasNoData
+            ? bilerpWithNoData(ll, hl, lh, hh, tx, ty, noData, noDataIsNaN)
+            : lerp(lerp(ll, hl, tx), lerp(lh, hh, tx), ty);
         }
       }
     }
@@ -129,13 +183,14 @@ export function resample(
   outWidth: number,
   outHeight: number,
   method = 'nearest',
+  noData: number | null = null,
 ): TypedArray[] {
   switch (method.toLowerCase()) {
     case 'nearest':
       return resampleNearest(valueArrays, inWidth, inHeight, outWidth, outHeight);
     case 'bilinear':
     case 'linear':
-      return resampleBilinear(valueArrays, inWidth, inHeight, outWidth, outHeight);
+      return resampleBilinear(valueArrays, inWidth, inHeight, outWidth, outHeight, noData);
     default:
       throw new Error(`Unsupported resampling method: '${method}'`);
   }
@@ -192,29 +247,33 @@ export function resampleBilinearInterleaved(
   outWidth: number,
   outHeight: number,
   samples: number,
+  noData: number | null = null,
 ): TypedArray {
-  const relX = inWidth / outWidth;
-  const relY = inHeight / outHeight;
+  const relX = outWidth > 1 ? (inWidth - 1) / (outWidth - 1) : 0;
+  const relY = outHeight > 1 ? (inHeight - 1) / (outHeight - 1) : 0;
   const maxX = inWidth - 1;
   const maxY = inHeight - 1;
+  const hasNoData = noData !== null && noData !== undefined;
+  const noDataIsNaN = hasNoData && Number.isNaN(noData);
   const newArray = copyNewSize(valueArray, outWidth, outHeight, samples);
 
   if (isBigIntTypedArray(valueArray)) {
     const target = newArray as BigIntTypedArray;
+    const bigNoData = hasNoData && !noDataIsNaN ? BigInt(Math.trunc(noData)) : null;
     for (let y = 0; y < outHeight; ++y) {
       const rawY = relY * y;
-      const yl = Math.floor(rawY);
+      const yl = Math.min(Math.floor(rawY), maxY);
       const yh = Math.min(Math.ceil(rawY), maxY);
-      const ty = rawY - yl;
+      const ty = Math.min(Math.max(rawY - yl, 0), 1);
       const rowL = yl * inWidth * samples;
       const rowH = yh * inWidth * samples;
       const outRow = y * outWidth * samples;
 
       for (let x = 0; x < outWidth; ++x) {
         const rawX = relX * x;
-        const xl = Math.floor(rawX);
+        const xl = Math.min(Math.floor(rawX), maxX);
         const xh = Math.min(Math.ceil(rawX), maxX);
-        const tx = rawX - xl;
+        const tx = Math.min(Math.max(rawX - xl, 0), 1);
         const xlOff = xl * samples;
         const xhOff = xh * samples;
         const outPixel = outRow + x * samples;
@@ -225,7 +284,12 @@ export function resampleBilinearInterleaved(
           const lh = Number(valueArray[rowH + xlOff + i]);
           const hh = Number(valueArray[rowH + xhOff + i]);
 
-          target[outPixel + i] = BigInt(Math.round(lerp(lerp(ll, hl, tx), lerp(lh, hh, tx), ty)));
+          if (bigNoData !== null) {
+            const res = bilerpWithNoData(ll, hl, lh, hh, tx, ty, noData as number, false);
+            target[outPixel + i] = res === noData ? bigNoData : BigInt(Math.round(res));
+          } else {
+            target[outPixel + i] = BigInt(Math.round(lerp(lerp(ll, hl, tx), lerp(lh, hh, tx), ty)));
+          }
         }
       }
     }
@@ -233,18 +297,18 @@ export function resampleBilinearInterleaved(
     const target = newArray as NumericTypedArray;
     for (let y = 0; y < outHeight; ++y) {
       const rawY = relY * y;
-      const yl = Math.floor(rawY);
+      const yl = Math.min(Math.floor(rawY), maxY);
       const yh = Math.min(Math.ceil(rawY), maxY);
-      const ty = rawY - yl;
+      const ty = Math.min(Math.max(rawY - yl, 0), 1);
       const rowL = yl * inWidth * samples;
       const rowH = yh * inWidth * samples;
       const outRow = y * outWidth * samples;
 
       for (let x = 0; x < outWidth; ++x) {
         const rawX = relX * x;
-        const xl = Math.floor(rawX);
+        const xl = Math.min(Math.floor(rawX), maxX);
         const xh = Math.min(Math.ceil(rawX), maxX);
-        const tx = rawX - xl;
+        const tx = Math.min(Math.max(rawX - xl, 0), 1);
         const xlOff = xl * samples;
         const xhOff = xh * samples;
         const outPixel = outRow + x * samples;
@@ -255,7 +319,9 @@ export function resampleBilinearInterleaved(
           const lh = valueArray[rowH + xlOff + i];
           const hh = valueArray[rowH + xhOff + i];
 
-          target[outPixel + i] = lerp(lerp(ll, hl, tx), lerp(lh, hh, tx), ty);
+          target[outPixel + i] = hasNoData
+            ? bilerpWithNoData(ll, hl, lh, hh, tx, ty, noData, noDataIsNaN)
+            : lerp(lerp(ll, hl, tx), lerp(lh, hh, tx), ty);
         }
       }
     }
@@ -271,6 +337,7 @@ export function resampleInterleaved(
   outHeight: number,
   samples: number,
   method = 'nearest',
+  noData: number | null = null,
 ): TypedArray {
   switch (method.toLowerCase()) {
     case 'nearest':
@@ -291,6 +358,7 @@ export function resampleInterleaved(
         outWidth,
         outHeight,
         samples,
+        noData,
       );
     default:
       throw new Error(`Unsupported resampling method: '${method}'`);
