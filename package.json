@@ -63,7 +63,7 @@
     "test:browser": "vitest run --project browser",
     "test:browser:dist": "pnpm run build && vitest run --project browser-dist",
     "test:all": "pnpm run build && vitest run",
-    "check": "pnpm run lint && pnpm run typecheck && pnpm run build && pnpm run test"
+    "check": "pnpm run lint && pnpm run build && pnpm run typecheck && pnpm run test"
   },
   "author": "Danylo Shamaiev",
   "contributors": [
