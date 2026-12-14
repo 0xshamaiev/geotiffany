@@ -418,13 +418,13 @@ function arrayForType(
       }
       break;
     case 2: // twos complement signed integer data
-      if (bitsPerSample === 8) {
+      if (bitsPerSample <= 8) {
         TypedArrayConstructor = Int8Array;
-      } else if (bitsPerSample === 16) {
+      } else if (bitsPerSample <= 16) {
         TypedArrayConstructor = Int16Array;
-      } else if (bitsPerSample === 32) {
+      } else if (bitsPerSample <= 32) {
         TypedArrayConstructor = Int32Array;
-      } else if (bitsPerSample === 64) {
+      } else if (bitsPerSample <= 64) {
         TypedArrayConstructor = BigInt64Array;
       }
       break;
@@ -480,6 +480,47 @@ function needsNormalization(format: number, bitsPerSample: number): boolean {
   return true;
 }
 
+function readUnsignedBits32(
+  src: Uint8Array,
+  bitOffset: number,
+  bitsPerSample: number,
+  bitMask: number,
+): number {
+  const byteOffset = Math.floor(bitOffset / 8);
+  const innerBitOffset = bitOffset & 7;
+  const totalBits = innerBitOffset + bitsPerSample;
+
+  if (totalBits <= 8) {
+    return (src[byteOffset] >>> (8 - totalBits)) & bitMask;
+  }
+  if (totalBits <= 16) {
+    const raw = (src[byteOffset] << 8) | src[byteOffset + 1];
+    return (raw >>> (16 - totalBits)) & bitMask;
+  }
+  if (totalBits <= 24) {
+    const raw = (src[byteOffset] << 16) | (src[byteOffset + 1] << 8) | src[byteOffset + 2];
+    return (raw >>> (24 - totalBits)) & bitMask;
+  }
+  if (totalBits <= 32) {
+    const raw =
+      (src[byteOffset] << 24) |
+      (src[byteOffset + 1] << 16) |
+      (src[byteOffset + 2] << 8) |
+      src[byteOffset + 3];
+    return ((raw >>> (32 - totalBits)) & bitMask) >>> 0;
+  }
+  const extraBits = totalBits - 32;
+  const hi =
+    (((src[byteOffset] << 24) |
+      (src[byteOffset + 1] << 16) |
+      (src[byteOffset + 2] << 8) |
+      src[byteOffset + 3]) <<
+      extraBits) >>>
+    0;
+  const lo = src[byteOffset + 4] >>> (8 - extraBits);
+  return ((hi | lo) & bitMask) >>> 0;
+}
+
 function normalizeArray(
   inBuffer: ArrayBuffer,
   format: 1 | 2 | 3,
@@ -489,15 +530,13 @@ function normalizeArray(
   tileWidth: number,
   tileHeight: number,
 ): ArrayBuffer {
-  const view = new DataView(inBuffer);
+  const src = new Uint8Array(inBuffer);
   const outSize =
     planarConfiguration === 2 ? tileHeight * tileWidth : tileHeight * tileWidth * samplesPerPixel;
   const samplesToTransfer = planarConfiguration === 2 ? 1 : samplesPerPixel;
-  const outArray = arrayForType(format, bitsPerSample, outSize) as NumericTypedArray;
+  const outArray = arrayForType(format, bitsPerSample, outSize);
 
-  const bitMask = Number.parseInt('1'.repeat(bitsPerSample), 2);
-
-  if (format === 1) {
+  if (format === 1 || format === 2) {
     const pixelBitSkip =
       planarConfiguration === 1 ? samplesPerPixel * bitsPerSample : bitsPerSample;
 
@@ -506,28 +545,46 @@ function normalizeArray(
       bitsPerLine = (bitsPerLine + 7) & ~7;
     }
 
-    for (let y = 0; y < tileHeight; ++y) {
-      const lineBitOffset = y * bitsPerLine;
-      for (let x = 0; x < tileWidth; ++x) {
-        const pixelBitOffset = lineBitOffset + x * samplesToTransfer * bitsPerSample;
-        for (let i = 0; i < samplesToTransfer; ++i) {
-          const bitOffset = pixelBitOffset + i * bitsPerSample;
-          const outIndex = (y * tileWidth + x) * samplesToTransfer + i;
+    if (bitsPerSample <= 32) {
+      const target = outArray as NumericTypedArray;
+      const bitMask = bitsPerSample === 32 ? 0xffffffff : ((1 << bitsPerSample) - 1) >>> 0;
+      const signShift = 32 - bitsPerSample;
+      const isSigned = format === 2;
 
-          const byteOffset = Math.floor(bitOffset / 8);
-          const innerBitOffset = bitOffset % 8;
-          if (innerBitOffset + bitsPerSample <= 8) {
-            outArray[outIndex] =
-              (view.getUint8(byteOffset) >> (8 - bitsPerSample - innerBitOffset)) & bitMask;
-          } else if (innerBitOffset + bitsPerSample <= 16) {
-            outArray[outIndex] =
-              (view.getUint16(byteOffset) >> (16 - bitsPerSample - innerBitOffset)) & bitMask;
-          } else if (innerBitOffset + bitsPerSample <= 24) {
-            const raw = (view.getUint16(byteOffset) << 8) | view.getUint8(byteOffset + 2);
-            outArray[outIndex] = (raw >> (24 - bitsPerSample - innerBitOffset)) & bitMask;
-          } else {
-            outArray[outIndex] =
-              (view.getUint32(byteOffset) >> (32 - bitsPerSample - innerBitOffset)) & bitMask;
+      for (let y = 0; y < tileHeight; ++y) {
+        const lineBitOffset = y * bitsPerLine;
+        for (let x = 0; x < tileWidth; ++x) {
+          const pixelBitOffset = lineBitOffset + x * samplesToTransfer * bitsPerSample;
+          for (let i = 0; i < samplesToTransfer; ++i) {
+            const bitOffset = pixelBitOffset + i * bitsPerSample;
+            const outIndex = (y * tileWidth + x) * samplesToTransfer + i;
+            const raw = readUnsignedBits32(src, bitOffset, bitsPerSample, bitMask);
+            target[outIndex] = isSigned ? (raw << signShift) >> signShift : raw;
+          }
+        }
+      }
+    } else {
+      const target = outArray as BigIntTypedArray;
+      const bigMask = (1n << BigInt(bitsPerSample)) - 1n;
+      const isSigned = format === 2;
+
+      for (let y = 0; y < tileHeight; ++y) {
+        const lineBitOffset = y * bitsPerLine;
+        for (let x = 0; x < tileWidth; ++x) {
+          const pixelBitOffset = lineBitOffset + x * samplesToTransfer * bitsPerSample;
+          for (let i = 0; i < samplesToTransfer; ++i) {
+            const bitOffset = pixelBitOffset + i * bitsPerSample;
+            const outIndex = (y * tileWidth + x) * samplesToTransfer + i;
+            const startByte = Math.floor(bitOffset / 8);
+            const innerBitOffset = bitOffset & 7;
+            const endByte = Math.floor((bitOffset + bitsPerSample - 1) / 8);
+            let acc = 0n;
+            for (let b = startByte; b <= endByte; ++b) {
+              acc = (acc << 8n) | BigInt(src[b]);
+            }
+            const trailingBits = (endByte - startByte + 1) * 8 - innerBitOffset - bitsPerSample;
+            const raw = (acc >> BigInt(trailingBits)) & bigMask;
+            target[outIndex] = isSigned ? BigInt.asIntN(bitsPerSample, raw) : raw;
           }
         }
       }
@@ -624,7 +681,20 @@ export class GeoTIFFImage {
     if (i >= bitsPerSample.length) {
       throw new RangeError(`Sample index ${i} is out of range.`);
     }
-    return Math.ceil(bitsPerSample[i] / 8);
+    const bits = bitsPerSample[i];
+    if (bits <= 8) {
+      return 1;
+    }
+    if (bits <= 16) {
+      return 2;
+    }
+    if (bits <= 32) {
+      return 4;
+    }
+    if (bits <= 64) {
+      return 8;
+    }
+    return Math.ceil(bits / 8);
   }
 
   getReaderForSample(sampleIndex: number): SampleReader {

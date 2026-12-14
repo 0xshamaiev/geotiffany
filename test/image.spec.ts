@@ -433,3 +433,197 @@ describe('GeoTIFFImage short SampleFormat fallback', () => {
     expect(Array.from(interleaved as Uint8Array)).toEqual([7, 8]);
   });
 });
+
+function packBits(rows: Array<Array<number | bigint>>, bitsPerSample: number): ArrayBuffer {
+  const bytesPerRow = Math.ceil((rows[0].length * bitsPerSample) / 8);
+  const out = new Uint8Array(rows.length * bytesPerRow);
+  const mask = (1n << BigInt(bitsPerSample)) - 1n;
+
+  for (let y = 0; y < rows.length; ++y) {
+    const row = rows[y];
+    let bitPos = y * bytesPerRow * 8;
+    for (const val of row) {
+      const bits = BigInt(val) & mask;
+      for (let b = bitsPerSample - 1; b >= 0; --b) {
+        if (((bits >> BigInt(b)) & 1n) !== 0n) {
+          const byteIdx = Math.floor(bitPos / 8);
+          const bitInByte = 7 - (bitPos & 7);
+          out[byteIdx] |= 1 << bitInByte;
+        }
+        bitPos += 1;
+      }
+    }
+  }
+  return out.buffer;
+}
+
+describe('GeoTIFFImage n-bit signed and multi-byte decoding', () => {
+  it('decodes 12-bit signed pixel-interleaved multi-band data', async () => {
+    // 2x2 image, 2 samples per pixel, 12-bit two's complement (-2048..2047)
+    const row0 = [-2048, 2047, -1, 0];
+    const row1 = [-100, 123, 512, -512];
+    const packed = packBits([row0, row1], 12);
+
+    const ifd = new ImageFileDirectory(
+      new Map<number, unknown>([
+        [256, 2],
+        [257, 2],
+        [258, new Uint16Array([12, 12])],
+        [259, 1],
+        [273, new Uint32Array([0])],
+        [277, 2],
+        [278, 2],
+        [279, new Uint32Array([packed.byteLength])],
+        [284, 1],
+        [339, new Uint16Array([2, 2])],
+      ]),
+      new Map(),
+      new Map(),
+      0n,
+    );
+
+    const image = new GeoTIFFImage(ifd, true, false, makeBufferSource(packed));
+    const [b0, b1] = await image.readRasters();
+    expect(b0).toBeInstanceOf(Int16Array);
+    expect(Array.from(b0 as Int16Array)).toEqual([-2048, -1, -100, 512]);
+    expect(Array.from(b1 as Int16Array)).toEqual([2047, 0, 123, -512]);
+
+    const interleaved = await image.readRasters({ interleave: true });
+    expect(interleaved).toBeInstanceOf(Int16Array);
+    expect(Array.from(interleaved as Int16Array)).toEqual([...row0, ...row1]);
+  });
+
+  it('decodes 4-bit signed and 24-bit signed/unsigned pixel-interleaved data', async () => {
+    // 4-bit signed (-8..7), 3 pixels x 1 row
+    const row4 = [-8, -1, 0, 7];
+    const packed4 = packBits([row4], 4);
+    const ifd4 = new ImageFileDirectory(
+      new Map<number, unknown>([
+        [256, 4],
+        [257, 1],
+        [258, new Uint16Array([4])],
+        [259, 1],
+        [273, new Uint32Array([0])],
+        [277, 1],
+        [278, 1],
+        [279, new Uint32Array([packed4.byteLength])],
+        [284, 1],
+        [339, new Uint16Array([2])],
+      ]),
+      new Map(),
+      new Map(),
+      0n,
+    );
+    const img4 = new GeoTIFFImage(ifd4, true, false, makeBufferSource(packed4));
+    const [band4] = await img4.readRasters();
+    expect(band4).toBeInstanceOf(Int8Array);
+    expect(Array.from(band4 as Int8Array)).toEqual(row4);
+
+    // 24-bit signed, 2 pixels x 1 row, 2 bands (tests 4-byte Uint32/Int32 stride alignment)
+    const row24 = [-8388608, 8388607, -42, 123456];
+    const packed24 = packBits([row24], 24);
+    const ifd24 = new ImageFileDirectory(
+      new Map<number, unknown>([
+        [256, 2],
+        [257, 1],
+        [258, new Uint16Array([24, 24])],
+        [259, 1],
+        [273, new Uint32Array([0])],
+        [277, 2],
+        [278, 1],
+        [279, new Uint32Array([packed24.byteLength])],
+        [284, 1],
+        [339, new Uint16Array([2, 2])],
+      ]),
+      new Map(),
+      new Map(),
+      0n,
+    );
+    const img24 = new GeoTIFFImage(ifd24, true, false, makeBufferSource(packed24));
+    const [band24a, band24b] = await img24.readRasters();
+    expect(band24a).toBeInstanceOf(Int32Array);
+    expect(Array.from(band24a as Int32Array)).toEqual([-8388608, -42]);
+    expect(Array.from(band24b as Int32Array)).toEqual([8388607, 123456]);
+  });
+
+  it('decodes 28-bit unsigned samples spanning 5 bytes and 40-bit BigInt samples', async () => {
+    // 28-bit unsigned: sample 1 starts at bit 28 (innerBitOffset = 4, totalBits = 32),
+    // sample 2 starts at bit 56 -> byte 7, bit 0; sample 3 at bit 84 -> innerBitOffset = 4;
+    // with 26-bit samples: bit 26 (offset 2), bit 52 (offset 4), bit 78 (offset 6 -> 6+26=32),
+    // bit 104 (offset 0), bit 130 (offset 2), ... For 29-bit: sample 1 at bit 29 (innerBitOffset = 5, 5+29 = 34 > 32 -> 5 bytes!)
+    const row29 = [0x1fffffff, 0x15555555, 0x0aaaaaaa, 123456789];
+    const packed29 = packBits([row29], 29);
+    const ifd29 = new ImageFileDirectory(
+      new Map<number, unknown>([
+        [256, 4],
+        [257, 1],
+        [258, new Uint16Array([29])],
+        [259, 1],
+        [273, new Uint32Array([0])],
+        [277, 1],
+        [278, 1],
+        [279, new Uint32Array([packed29.byteLength])],
+        [284, 1],
+        [339, new Uint16Array([1])],
+      ]),
+      new Map(),
+      new Map(),
+      0n,
+    );
+    const img29 = new GeoTIFFImage(ifd29, true, false, makeBufferSource(packed29));
+    const [band29] = await img29.readRasters();
+    expect(band29).toBeInstanceOf(Uint32Array);
+    expect(Array.from(band29 as Uint32Array)).toEqual(row29);
+
+    // 40-bit signed BigInt samples
+    const row40 = [-549755813888n, 549755813887n, -1n, 42n];
+    const packed40 = packBits([row40], 40);
+    const ifd40 = new ImageFileDirectory(
+      new Map<number, unknown>([
+        [256, 4],
+        [257, 1],
+        [258, new Uint16Array([40])],
+        [259, 1],
+        [273, new Uint32Array([0])],
+        [277, 1],
+        [278, 1],
+        [279, new Uint32Array([packed40.byteLength])],
+        [284, 1],
+        [339, new Uint16Array([2])],
+      ]),
+      new Map(),
+      new Map(),
+      0n,
+    );
+    const img40 = new GeoTIFFImage(ifd40, true, false, makeBufferSource(packed40));
+    const [band40] = await img40.readRasters();
+    expect(band40).toBeInstanceOf(BigInt64Array);
+    expect(Array.from(band40 as BigInt64Array)).toEqual(row40);
+  });
+
+  it('handles empty 24-bit tiles without RangeError', async () => {
+    const ifd = new ImageFileDirectory(
+      new Map<number, unknown>([
+        [256, 3],
+        [257, 1],
+        [258, new Uint16Array([24])],
+        [259, 1],
+        [277, 1],
+        [284, 1],
+        [322, 3],
+        [323, 1],
+        [324, new Uint32Array([0])],
+        [325, new Uint32Array([0])],
+        [339, new Uint16Array([1])],
+        [42113, '999'],
+      ]),
+      new Map(),
+      new Map(),
+      0n,
+    );
+    const img = new GeoTIFFImage(ifd, true, false, makeBufferSource(new ArrayBuffer(0)));
+    const [band] = await img.readRasters();
+    expect(band).toBeInstanceOf(Uint32Array);
+    expect(Array.from(band as Uint32Array)).toEqual([999, 999, 999]);
+  });
+});
