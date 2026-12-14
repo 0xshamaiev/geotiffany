@@ -60,6 +60,299 @@ export interface TiePoint {
 
 type SampleReader = (this: DataView, byteOffset: number, littleEndian?: boolean) => number | bigint;
 
+const HOST_LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
+
+function copyContiguousRows(
+  srcBuffer: ArrayBuffer,
+  dstBuffer: ArrayBufferLike,
+  dstBufferByteOffset: number,
+  srcRowStrideBytes: number,
+  dstRowStrideBytes: number,
+  srcXStartBytes: number,
+  dstXStartBytes: number,
+  rowCopyBytes: number,
+  yStart: number,
+  ymax: number,
+  yDstOffset: number,
+): void {
+  if (rowCopyBytes <= 0 || yStart >= ymax) {
+    return;
+  }
+  const src = new Uint8Array(srcBuffer);
+  const dst = new Uint8Array(dstBuffer, dstBufferByteOffset);
+  for (let y = yStart; y < ymax; ++y) {
+    const srcStart = y * srcRowStrideBytes + srcXStartBytes;
+    const dstStart = (y + yDstOffset) * dstRowStrideBytes + dstXStartBytes;
+    dst.set(src.subarray(srcStart, srcStart + rowCopyBytes), dstStart);
+  }
+}
+
+function copyStrided8(
+  srcBuffer: ArrayBuffer,
+  dstBuffer: ArrayBufferLike,
+  dstBufferByteOffset: number,
+  tileWidth: number,
+  windowWidth: number,
+  srcElemStride: number,
+  srcSampleElemOffset: number,
+  dstElemStride: number,
+  dstSampleElemOffset: number,
+  xStart: number,
+  xmax: number,
+  yStart: number,
+  ymax: number,
+  xDstOffset: number,
+  yDstOffset: number,
+): void {
+  const src = new Uint8Array(srcBuffer);
+  const dst = new Uint8Array(dstBuffer, dstBufferByteOffset);
+  if (dstElemStride === 1) {
+    for (let y = yStart; y < ymax; ++y) {
+      let srcIdx = (y * tileWidth + xStart) * srcElemStride + srcSampleElemOffset;
+      let dstIdx = (y + yDstOffset) * windowWidth + xStart + xDstOffset;
+      for (let x = xStart; x < xmax; ++x, srcIdx += srcElemStride, ++dstIdx) {
+        dst[dstIdx] = src[srcIdx];
+      }
+    }
+  } else {
+    for (let y = yStart; y < ymax; ++y) {
+      let srcIdx = (y * tileWidth + xStart) * srcElemStride + srcSampleElemOffset;
+      let dstIdx =
+        ((y + yDstOffset) * windowWidth + xStart + xDstOffset) * dstElemStride +
+        dstSampleElemOffset;
+      for (let x = xStart; x < xmax; ++x, srcIdx += srcElemStride, dstIdx += dstElemStride) {
+        dst[dstIdx] = src[srcIdx];
+      }
+    }
+  }
+}
+
+function copyStrided16(
+  srcBuffer: ArrayBuffer,
+  dstBuffer: ArrayBufferLike,
+  dstBufferByteOffset: number,
+  tileWidth: number,
+  windowWidth: number,
+  srcElemStride: number,
+  srcSampleElemOffset: number,
+  dstElemStride: number,
+  dstSampleElemOffset: number,
+  xStart: number,
+  xmax: number,
+  yStart: number,
+  ymax: number,
+  xDstOffset: number,
+  yDstOffset: number,
+): void {
+  const src = new Uint16Array(srcBuffer, 0, srcBuffer.byteLength >> 1);
+  const dst = new Uint16Array(
+    dstBuffer,
+    dstBufferByteOffset,
+    (dstBuffer.byteLength - dstBufferByteOffset) >> 1,
+  );
+  if (dstElemStride === 1) {
+    for (let y = yStart; y < ymax; ++y) {
+      let srcIdx = (y * tileWidth + xStart) * srcElemStride + srcSampleElemOffset;
+      let dstIdx = (y + yDstOffset) * windowWidth + xStart + xDstOffset;
+      for (let x = xStart; x < xmax; ++x, srcIdx += srcElemStride, ++dstIdx) {
+        dst[dstIdx] = src[srcIdx];
+      }
+    }
+  } else {
+    for (let y = yStart; y < ymax; ++y) {
+      let srcIdx = (y * tileWidth + xStart) * srcElemStride + srcSampleElemOffset;
+      let dstIdx =
+        ((y + yDstOffset) * windowWidth + xStart + xDstOffset) * dstElemStride +
+        dstSampleElemOffset;
+      for (let x = xStart; x < xmax; ++x, srcIdx += srcElemStride, dstIdx += dstElemStride) {
+        dst[dstIdx] = src[srcIdx];
+      }
+    }
+  }
+}
+
+function copyStrided32(
+  srcBuffer: ArrayBuffer,
+  dstBuffer: ArrayBufferLike,
+  dstBufferByteOffset: number,
+  tileWidth: number,
+  windowWidth: number,
+  srcElemStride: number,
+  srcSampleElemOffset: number,
+  dstElemStride: number,
+  dstSampleElemOffset: number,
+  xStart: number,
+  xmax: number,
+  yStart: number,
+  ymax: number,
+  xDstOffset: number,
+  yDstOffset: number,
+): void {
+  const src = new Uint32Array(srcBuffer, 0, srcBuffer.byteLength >> 2);
+  const dst = new Uint32Array(
+    dstBuffer,
+    dstBufferByteOffset,
+    (dstBuffer.byteLength - dstBufferByteOffset) >> 2,
+  );
+  if (dstElemStride === 1) {
+    for (let y = yStart; y < ymax; ++y) {
+      let srcIdx = (y * tileWidth + xStart) * srcElemStride + srcSampleElemOffset;
+      let dstIdx = (y + yDstOffset) * windowWidth + xStart + xDstOffset;
+      for (let x = xStart; x < xmax; ++x, srcIdx += srcElemStride, ++dstIdx) {
+        dst[dstIdx] = src[srcIdx];
+      }
+    }
+  } else {
+    for (let y = yStart; y < ymax; ++y) {
+      let srcIdx = (y * tileWidth + xStart) * srcElemStride + srcSampleElemOffset;
+      let dstIdx =
+        ((y + yDstOffset) * windowWidth + xStart + xDstOffset) * dstElemStride +
+        dstSampleElemOffset;
+      for (let x = xStart; x < xmax; ++x, srcIdx += srcElemStride, dstIdx += dstElemStride) {
+        dst[dstIdx] = src[srcIdx];
+      }
+    }
+  }
+}
+
+function copyStrided64(
+  srcBuffer: ArrayBuffer,
+  dstBuffer: ArrayBufferLike,
+  dstBufferByteOffset: number,
+  tileWidth: number,
+  windowWidth: number,
+  srcElemStride: number,
+  srcSampleElemOffset: number,
+  dstElemStride: number,
+  dstSampleElemOffset: number,
+  xStart: number,
+  xmax: number,
+  yStart: number,
+  ymax: number,
+  xDstOffset: number,
+  yDstOffset: number,
+): void {
+  const src = new Uint32Array(srcBuffer, 0, srcBuffer.byteLength >> 2);
+  const dst = new Uint32Array(
+    dstBuffer,
+    dstBufferByteOffset,
+    (dstBuffer.byteLength - dstBufferByteOffset) >> 2,
+  );
+  const srcU32Stride = srcElemStride * 2;
+  const srcU32Offset = srcSampleElemOffset * 2;
+  const dstU32Stride = dstElemStride * 2;
+  const dstU32Offset = dstSampleElemOffset * 2;
+  for (let y = yStart; y < ymax; ++y) {
+    let srcIdx = (y * tileWidth + xStart) * srcU32Stride + srcU32Offset;
+    let dstIdx =
+      ((y + yDstOffset) * windowWidth + xStart + xDstOffset) * dstU32Stride + dstU32Offset;
+    for (let x = xStart; x < xmax; ++x, srcIdx += srcU32Stride, dstIdx += dstU32Stride) {
+      dst[dstIdx] = src[srcIdx];
+      dst[dstIdx + 1] = src[srcIdx + 1];
+    }
+  }
+}
+
+function copyStridedByWidth(
+  byteWidth: number,
+  srcBuffer: ArrayBuffer,
+  dstBuffer: ArrayBufferLike,
+  dstBufferByteOffset: number,
+  tileWidth: number,
+  windowWidth: number,
+  srcElemStride: number,
+  srcSampleElemOffset: number,
+  dstElemStride: number,
+  dstSampleElemOffset: number,
+  xStart: number,
+  xmax: number,
+  yStart: number,
+  ymax: number,
+  xDstOffset: number,
+  yDstOffset: number,
+): void {
+  switch (byteWidth) {
+    case 1:
+      copyStrided8(
+        srcBuffer,
+        dstBuffer,
+        dstBufferByteOffset,
+        tileWidth,
+        windowWidth,
+        srcElemStride,
+        srcSampleElemOffset,
+        dstElemStride,
+        dstSampleElemOffset,
+        xStart,
+        xmax,
+        yStart,
+        ymax,
+        xDstOffset,
+        yDstOffset,
+      );
+      break;
+    case 2:
+      copyStrided16(
+        srcBuffer,
+        dstBuffer,
+        dstBufferByteOffset,
+        tileWidth,
+        windowWidth,
+        srcElemStride,
+        srcSampleElemOffset,
+        dstElemStride,
+        dstSampleElemOffset,
+        xStart,
+        xmax,
+        yStart,
+        ymax,
+        xDstOffset,
+        yDstOffset,
+      );
+      break;
+    case 4:
+      copyStrided32(
+        srcBuffer,
+        dstBuffer,
+        dstBufferByteOffset,
+        tileWidth,
+        windowWidth,
+        srcElemStride,
+        srcSampleElemOffset,
+        dstElemStride,
+        dstSampleElemOffset,
+        xStart,
+        xmax,
+        yStart,
+        ymax,
+        xDstOffset,
+        yDstOffset,
+      );
+      break;
+    case 8:
+      copyStrided64(
+        srcBuffer,
+        dstBuffer,
+        dstBufferByteOffset,
+        tileWidth,
+        windowWidth,
+        srcElemStride,
+        srcSampleElemOffset,
+        dstElemStride,
+        dstSampleElemOffset,
+        xStart,
+        xmax,
+        yStart,
+        ymax,
+        xDstOffset,
+        yDstOffset,
+      );
+      break;
+    default:
+      throw new Error(`Unsupported sample byte width: ${byteWidth}`);
+  }
+}
+
 function sum(array: ArrayLike<number | bigint>, start: number, end: number): number {
   let s = 0;
   for (let i = start; i < end; ++i) {
@@ -403,6 +696,11 @@ export class GeoTIFFImage {
       index = sample * numTilesPerRow * numTilesPerCol + y * numTilesPerRow + x;
     }
 
+    const cached = tiles?.[index];
+    if (cached) {
+      return { x, y, sample, data: await cached };
+    }
+
     let rawOffset: number | string | bigint | undefined;
     let rawByteCount: number | string | bigint | undefined;
     if (this.isTiled) {
@@ -429,8 +727,8 @@ export class GeoTIFFImage {
     const slice = (await this.source.fetch([{ offset, length: byteCount }], signal))[0];
 
     let request: Promise<ArrayBuffer>;
-    const cached = tiles?.[index];
-    if (!cached) {
+    const cachedAfterFetch = tiles?.[index];
+    if (!cachedAfterFetch) {
       request = (async () => {
         let data = await poolOrDecoder.decode(slice);
         const sampleFormat = this.getSampleFormat() as 1 | 2 | 3;
@@ -453,7 +751,7 @@ export class GeoTIFFImage {
         tiles[index] = request;
       }
     } else {
-      request = cached;
+      request = cachedAfterFetch;
     }
 
     return { x, y, sample, data: await request };
@@ -491,24 +789,112 @@ export class GeoTIFFImage {
 
     const srcSampleOffsets: number[] = [];
     const sampleReaders: SampleReader[] = [];
+    const sampleByteSizes: number[] = [];
+    const bitsPerSampleArr =
+      this.planarConfiguration === 1
+        ? ((await this.fileDirectory.loadValue('BitsPerSample')) as ArrayLike<number> | undefined)
+        : undefined;
+    if (
+      this.planarConfiguration === 1 &&
+      (!bitsPerSampleArr || typeof bitsPerSampleArr !== 'object')
+    ) {
+      throw new Error('Expected BitsPerSample to be an array or typed array.');
+    }
+
+    const sampleFormat0 = this.getSampleFormat(0);
+    const bitsPerSample0 = this.getBitsPerSample(0);
+    const normalizedBuffer = needsNormalization(sampleFormat0, bitsPerSample0);
+    // normalizeArray() writes host-endian TypedArrays; otherwise decoded buffers use TIFF endianness.
+    const bufferIsHostEndian = normalizedBuffer || this.littleEndian === HOST_LITTLE_ENDIAN;
+
+    let uniformSamples = true;
     for (let i = 0; i < samples.length; ++i) {
+      const sample = samples[i];
+      const byteSize = this.getSampleByteSize(sample);
+      sampleByteSizes.push(byteSize);
       if (this.planarConfiguration === 1) {
-        const bitsPerSample = await this.fileDirectory.loadValue('BitsPerSample');
-        if (!bitsPerSample || typeof bitsPerSample !== 'object') {
-          throw new Error('Expected BitsPerSample to be an array or typed array.');
+        if (normalizedBuffer) {
+          let offsetBytes = 0;
+          for (let k = 0; k < sample; ++k) {
+            offsetBytes += this.getSampleByteSize(k);
+          }
+          srcSampleOffsets.push(offsetBytes);
+        } else {
+          srcSampleOffsets.push(sum(bitsPerSampleArr as ArrayLike<number>, 0, sample) / 8);
         }
-        srcSampleOffsets.push(sum(bitsPerSample as ArrayLike<number>, 0, samples[i]) / 8);
       } else {
         srcSampleOffsets.push(0);
       }
-      sampleReaders.push(this.getReaderForSample(samples[i]));
+      if (
+        this.getSampleFormat(sample) !== sampleFormat0 ||
+        this.getBitsPerSample(sample) !== bitsPerSample0
+      ) {
+        uniformSamples = false;
+      }
+      sampleReaders.push(this.getReaderForSample(sample));
     }
+
+    // Check if all samples in the image are requested in exact order for a single contiguous row copy.
+    const samplesPerPixel = this.getSamplesPerPixel();
+    const allSamplesInOrder =
+      samples.length === samplesPerPixel && samples.every((s, idx) => s === idx);
+    const canFastInterleaveContiguous =
+      interleave &&
+      this.planarConfiguration === 1 &&
+      allSamplesInOrder &&
+      uniformSamples &&
+      (sampleByteSizes[0] === 1 || bufferIsHostEndian) &&
+      (valueArrays as TypedArray).BYTES_PER_ELEMENT === sampleByteSizes[0] &&
+      bytesPerPixel === sampleByteSizes[0] * samplesPerPixel;
 
     const promises: Promise<void>[] = [];
     const { littleEndian } = this;
+    const effectiveLittleEndian = normalizedBuffer ? HOST_LITTLE_ENDIAN : littleEndian;
 
     for (let yTile = minYTile; yTile < maxYTile; ++yTile) {
       for (let xTile = minXTile; xTile < maxXTile; ++xTile) {
+        if (canFastInterleaveContiguous) {
+          const target = valueArrays as TypedArray;
+          const getPromise = this.getTileOrStrip(xTile, yTile, 0, poolOrDecoder, signal);
+          promises.push(
+            getPromise.then((tile) => {
+              const blockHeight = this.getBlockHeight(tile.y);
+              const firstLine = tile.y * tileHeight;
+              const firstCol = tile.x * tileWidth;
+              const lastLine = firstLine + blockHeight;
+              const lastCol = (tile.x + 1) * tileWidth;
+
+              const ymax = Math.min(
+                blockHeight,
+                blockHeight - (lastLine - imageWindow[3]),
+                imageHeight - firstLine,
+              );
+              const xmax = Math.min(
+                tileWidth,
+                tileWidth - (lastCol - imageWindow[2]),
+                imageWidth - firstCol,
+              );
+              const yStart = Math.max(0, imageWindow[1] - firstLine);
+              const xStart = Math.max(0, imageWindow[0] - firstCol);
+
+              copyContiguousRows(
+                tile.data,
+                target.buffer,
+                target.byteOffset,
+                tileWidth * bytesPerPixel,
+                windowWidth * bytesPerPixel,
+                xStart * bytesPerPixel,
+                (xStart + firstCol - imageWindow[0]) * bytesPerPixel,
+                (xmax - xStart) * bytesPerPixel,
+                yStart,
+                ymax,
+                firstLine - imageWindow[1],
+              );
+            }),
+          );
+          continue;
+        }
+
         let getPromise:
           | Promise<{ x: number; y: number; sample: number; data: ArrayBuffer }>
           | undefined;
@@ -518,8 +904,8 @@ export class GeoTIFFImage {
         for (let sampleIndex = 0; sampleIndex < samples.length; ++sampleIndex) {
           const si = sampleIndex;
           const sample = samples[sampleIndex];
-          const sampleBytesPerPixel =
-            this.planarConfiguration === 2 ? this.getSampleByteSize(sample) : bytesPerPixel;
+          const byteSize = sampleByteSizes[si];
+          const sampleBytesPerPixel = this.planarConfiguration === 2 ? byteSize : bytesPerPixel;
           if (this.planarConfiguration === 2) {
             bytesPerPixel = sampleBytesPerPixel;
             getPromise = this.getTileOrStrip(xTile, yTile, sample, poolOrDecoder, signal);
@@ -527,16 +913,25 @@ export class GeoTIFFImage {
           if (!getPromise) {
             throw new Error('Could not get tile or strip data.');
           }
+          const sampleOffset = srcSampleOffsets[si];
+          const target = interleave
+            ? (valueArrays as TypedArray)
+            : (valueArrays as TypedArray[])[si];
+          const canBitCopy =
+            (byteSize === 1 || bufferIsHostEndian) &&
+            target.BYTES_PER_ELEMENT === byteSize &&
+            (!interleave || uniformSamples) &&
+            sampleOffset % byteSize === 0 &&
+            sampleBytesPerPixel % byteSize === 0 &&
+            (byteSize === 1 || byteSize === 2 || byteSize === 4 || byteSize === 8);
+
           const promise = getPromise.then((tile) => {
             const buffer = tile.data;
-            const dataView = new DataView(buffer);
             const blockHeight = this.getBlockHeight(tile.y);
             const firstLine = tile.y * tileHeight;
             const firstCol = tile.x * tileWidth;
             const lastLine = firstLine + blockHeight;
             const lastCol = (tile.x + 1) * tileWidth;
-            const reader = sampleReaders[si];
-            const sampleOffset = srcSampleOffsets[si];
 
             const ymax = Math.min(
               blockHeight,
@@ -551,14 +946,61 @@ export class GeoTIFFImage {
 
             const yStart = Math.max(0, imageWindow[1] - firstLine);
             const xStart = Math.max(0, imageWindow[0] - firstCol);
+            if (xStart >= xmax || yStart >= ymax) {
+              return;
+            }
+
+            if (canBitCopy) {
+              if (!interleave && sampleBytesPerPixel === byteSize && sampleOffset === 0) {
+                copyContiguousRows(
+                  buffer,
+                  target.buffer,
+                  target.byteOffset,
+                  tileWidth * byteSize,
+                  windowWidth * byteSize,
+                  xStart * byteSize,
+                  (xStart + firstCol - imageWindow[0]) * byteSize,
+                  (xmax - xStart) * byteSize,
+                  yStart,
+                  ymax,
+                  firstLine - imageWindow[1],
+                );
+              } else {
+                copyStridedByWidth(
+                  byteSize,
+                  buffer,
+                  target.buffer,
+                  target.byteOffset,
+                  tileWidth,
+                  windowWidth,
+                  sampleBytesPerPixel / byteSize,
+                  sampleOffset / byteSize,
+                  interleave ? samples.length : 1,
+                  interleave ? si : 0,
+                  xStart,
+                  xmax,
+                  yStart,
+                  ymax,
+                  firstCol - imageWindow[0],
+                  firstLine - imageWindow[1],
+                );
+              }
+              return;
+            }
+
+            const dataView = new DataView(buffer);
+            const reader = sampleReaders[si];
 
             if (interleave) {
-              const target = valueArrays as TypedArray;
               if (isBigIntTypedArray(target)) {
                 for (let y = yStart; y < ymax; ++y) {
                   for (let x = xStart; x < xmax; ++x) {
                     const pixelOffset = (y * tileWidth + x) * sampleBytesPerPixel;
-                    const value = reader.call(dataView, pixelOffset + sampleOffset, littleEndian);
+                    const value = reader.call(
+                      dataView,
+                      pixelOffset + sampleOffset,
+                      effectiveLittleEndian,
+                    );
                     const windowCoordinate =
                       (y + firstLine - imageWindow[1]) * windowWidth * samples.length +
                       (x + firstCol - imageWindow[0]) * samples.length +
@@ -572,7 +1014,11 @@ export class GeoTIFFImage {
                 for (let y = yStart; y < ymax; ++y) {
                   for (let x = xStart; x < xmax; ++x) {
                     const pixelOffset = (y * tileWidth + x) * sampleBytesPerPixel;
-                    const value = reader.call(dataView, pixelOffset + sampleOffset, littleEndian);
+                    const value = reader.call(
+                      dataView,
+                      pixelOffset + sampleOffset,
+                      effectiveLittleEndian,
+                    );
                     const windowCoordinate =
                       (y + firstLine - imageWindow[1]) * windowWidth * samples.length +
                       (x + firstCol - imageWindow[0]) * samples.length +
@@ -581,35 +1027,34 @@ export class GeoTIFFImage {
                   }
                 }
               }
-            } else {
-              const target = (valueArrays as TypedArray[])[si];
-              if (isBigIntTypedArray(target)) {
-                for (let y = yStart; y < ymax; ++y) {
-                  for (let x = xStart; x < xmax; ++x) {
-                    const pixelOffset = (y * tileWidth + x) * sampleBytesPerPixel;
-                    const value = reader.call(dataView, pixelOffset + sampleOffset, littleEndian);
-                    const windowCoordinate =
-                      (y + firstLine - imageWindow[1]) * windowWidth +
-                      x +
-                      firstCol -
-                      imageWindow[0];
-                    (target as BigIntTypedArray)[windowCoordinate] =
-                      typeof value === 'bigint' ? value : BigInt(Math.trunc(value));
-                  }
+            } else if (isBigIntTypedArray(target)) {
+              for (let y = yStart; y < ymax; ++y) {
+                for (let x = xStart; x < xmax; ++x) {
+                  const pixelOffset = (y * tileWidth + x) * sampleBytesPerPixel;
+                  const value = reader.call(
+                    dataView,
+                    pixelOffset + sampleOffset,
+                    effectiveLittleEndian,
+                  );
+                  const windowCoordinate =
+                    (y + firstLine - imageWindow[1]) * windowWidth + x + firstCol - imageWindow[0];
+                  (target as BigIntTypedArray)[windowCoordinate] =
+                    typeof value === 'bigint' ? value : BigInt(Math.trunc(value));
                 }
-              } else {
-                const numTarget = target as NumericTypedArray;
-                for (let y = yStart; y < ymax; ++y) {
-                  for (let x = xStart; x < xmax; ++x) {
-                    const pixelOffset = (y * tileWidth + x) * sampleBytesPerPixel;
-                    const value = reader.call(dataView, pixelOffset + sampleOffset, littleEndian);
-                    const windowCoordinate =
-                      (y + firstLine - imageWindow[1]) * windowWidth +
-                      x +
-                      firstCol -
-                      imageWindow[0];
-                    numTarget[windowCoordinate] = Number(value);
-                  }
+              }
+            } else {
+              const numTarget = target as NumericTypedArray;
+              for (let y = yStart; y < ymax; ++y) {
+                for (let x = xStart; x < xmax; ++x) {
+                  const pixelOffset = (y * tileWidth + x) * sampleBytesPerPixel;
+                  const value = reader.call(
+                    dataView,
+                    pixelOffset + sampleOffset,
+                    effectiveLittleEndian,
+                  );
+                  const windowCoordinate =
+                    (y + firstLine - imageWindow[1]) * windowWidth + x + firstCol - imageWindow[0];
+                  numTarget[windowCoordinate] = Number(value);
                 }
               }
             }

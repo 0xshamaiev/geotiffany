@@ -17,6 +17,8 @@ export default defineConfig([
       'worker/create-browser': 'src/worker/create-browser.ts',
       'worker/create-node': 'src/worker/create-node.ts',
       'compression/lerc-node': 'src/compression/lerc-node.ts',
+      'compression/deflate-node': 'src/compression/deflate-node.ts',
+      'compression/deflate-browser': 'src/compression/deflate-browser.ts',
     },
     format: ['esm'],
     platform: 'neutral',

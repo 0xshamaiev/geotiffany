@@ -20,24 +20,28 @@ export function resampleNearest(
 ): TypedArray[] {
   const relX = inWidth / outWidth;
   const relY = inHeight / outHeight;
+  const maxX = inWidth - 1;
+  const maxY = inHeight - 1;
   return valueArrays.map((array) => {
     const newArray = copyNewSize(array, outWidth, outHeight);
     if (isBigIntTypedArray(array)) {
       const target = newArray as BigIntTypedArray;
       for (let y = 0; y < outHeight; ++y) {
-        const cy = Math.min(Math.round(relY * y), inHeight - 1);
+        const srcRow = Math.min(Math.round(relY * y), maxY) * inWidth;
+        const outRow = y * outWidth;
         for (let x = 0; x < outWidth; ++x) {
-          const cx = Math.min(Math.round(relX * x), inWidth - 1);
-          target[y * outWidth + x] = array[cy * inWidth + cx];
+          const cx = Math.min(Math.round(relX * x), maxX);
+          target[outRow + x] = array[srcRow + cx];
         }
       }
     } else {
       const target = newArray as NumericTypedArray;
       for (let y = 0; y < outHeight; ++y) {
-        const cy = Math.min(Math.round(relY * y), inHeight - 1);
+        const srcRow = Math.min(Math.round(relY * y), maxY) * inWidth;
+        const outRow = y * outWidth;
         for (let x = 0; x < outWidth; ++x) {
-          const cx = Math.min(Math.round(relX * x), inWidth - 1);
-          target[y * outWidth + x] = array[cy * inWidth + cx];
+          const cx = Math.min(Math.round(relX * x), maxX);
+          target[outRow + x] = array[srcRow + cx];
         }
       }
     }
@@ -58,31 +62,59 @@ export function resampleBilinear(
 ): TypedArray[] {
   const relX = inWidth / outWidth;
   const relY = inHeight / outHeight;
+  const maxX = inWidth - 1;
+  const maxY = inHeight - 1;
 
   return valueArrays.map((array) => {
     const newArray = copyNewSize(array, outWidth, outHeight);
-    const bigIntTarget = isBigIntTypedArray(newArray);
-    for (let y = 0; y < outHeight; ++y) {
-      const rawY = relY * y;
-      const yl = Math.floor(rawY);
-      const yh = Math.min(Math.ceil(rawY), inHeight - 1);
+    if (isBigIntTypedArray(array)) {
+      const target = newArray as BigIntTypedArray;
+      for (let y = 0; y < outHeight; ++y) {
+        const rawY = relY * y;
+        const yl = Math.floor(rawY);
+        const yh = Math.min(Math.ceil(rawY), maxY);
+        const ty = rawY - yl;
+        const rowL = yl * inWidth;
+        const rowH = yh * inWidth;
+        const outRow = y * outWidth;
 
-      for (let x = 0; x < outWidth; ++x) {
-        const rawX = relX * x;
-        const tx = rawX % 1;
-        const xl = Math.floor(rawX);
-        const xh = Math.min(Math.ceil(rawX), inWidth - 1);
+        for (let x = 0; x < outWidth; ++x) {
+          const rawX = relX * x;
+          const xl = Math.floor(rawX);
+          const xh = Math.min(Math.ceil(rawX), maxX);
+          const tx = rawX - xl;
 
-        const ll = Number(array[yl * inWidth + xl]);
-        const hl = Number(array[yl * inWidth + xh]);
-        const lh = Number(array[yh * inWidth + xl]);
-        const hh = Number(array[yh * inWidth + xh]);
+          const ll = Number(array[rowL + xl]);
+          const hl = Number(array[rowL + xh]);
+          const lh = Number(array[rowH + xl]);
+          const hh = Number(array[rowH + xh]);
 
-        const value = lerp(lerp(ll, hl, tx), lerp(lh, hh, tx), rawY % 1);
-        if (bigIntTarget) {
-          (newArray as BigIntTypedArray)[y * outWidth + x] = BigInt(Math.round(value));
-        } else {
-          (newArray as NumericTypedArray)[y * outWidth + x] = value;
+          target[outRow + x] = BigInt(Math.round(lerp(lerp(ll, hl, tx), lerp(lh, hh, tx), ty)));
+        }
+      }
+    } else {
+      const target = newArray as NumericTypedArray;
+      for (let y = 0; y < outHeight; ++y) {
+        const rawY = relY * y;
+        const yl = Math.floor(rawY);
+        const yh = Math.min(Math.ceil(rawY), maxY);
+        const ty = rawY - yl;
+        const rowL = yl * inWidth;
+        const rowH = yh * inWidth;
+        const outRow = y * outWidth;
+
+        for (let x = 0; x < outWidth; ++x) {
+          const rawX = relX * x;
+          const xl = Math.floor(rawX);
+          const xh = Math.min(Math.ceil(rawX), maxX);
+          const tx = rawX - xl;
+
+          const ll = array[rowL + xl];
+          const hl = array[rowL + xh];
+          const lh = array[rowH + xl];
+          const hh = array[rowH + xh];
+
+          target[outRow + x] = lerp(lerp(ll, hl, tx), lerp(lh, hh, tx), ty);
         }
       }
     }
@@ -119,29 +151,33 @@ export function resampleNearestInterleaved(
 ): TypedArray {
   const relX = inWidth / outWidth;
   const relY = inHeight / outHeight;
+  const maxX = inWidth - 1;
+  const maxY = inHeight - 1;
   const newArray = copyNewSize(valueArray, outWidth, outHeight, samples);
 
   if (isBigIntTypedArray(valueArray)) {
     const target = newArray as BigIntTypedArray;
     for (let y = 0; y < outHeight; ++y) {
-      const cy = Math.min(Math.round(relY * y), inHeight - 1);
+      const srcRow = Math.min(Math.round(relY * y), maxY) * inWidth * samples;
+      const outRow = y * outWidth * samples;
       for (let x = 0; x < outWidth; ++x) {
-        const cx = Math.min(Math.round(relX * x), inWidth - 1);
+        const srcPixel = srcRow + Math.min(Math.round(relX * x), maxX) * samples;
+        const outPixel = outRow + x * samples;
         for (let i = 0; i < samples; ++i) {
-          target[y * outWidth * samples + x * samples + i] =
-            valueArray[cy * inWidth * samples + cx * samples + i];
+          target[outPixel + i] = valueArray[srcPixel + i];
         }
       }
     }
   } else {
     const target = newArray as NumericTypedArray;
     for (let y = 0; y < outHeight; ++y) {
-      const cy = Math.min(Math.round(relY * y), inHeight - 1);
+      const srcRow = Math.min(Math.round(relY * y), maxY) * inWidth * samples;
+      const outRow = y * outWidth * samples;
       for (let x = 0; x < outWidth; ++x) {
-        const cx = Math.min(Math.round(relX * x), inWidth - 1);
+        const srcPixel = srcRow + Math.min(Math.round(relX * x), maxX) * samples;
+        const outPixel = outRow + x * samples;
         for (let i = 0; i < samples; ++i) {
-          target[y * outWidth * samples + x * samples + i] =
-            valueArray[cy * inWidth * samples + cx * samples + i];
+          target[outPixel + i] = valueArray[srcPixel + i];
         }
       }
     }
@@ -159,33 +195,67 @@ export function resampleBilinearInterleaved(
 ): TypedArray {
   const relX = inWidth / outWidth;
   const relY = inHeight / outHeight;
+  const maxX = inWidth - 1;
+  const maxY = inHeight - 1;
   const newArray = copyNewSize(valueArray, outWidth, outHeight, samples);
-  const bigIntTarget = isBigIntTypedArray(newArray);
 
-  for (let y = 0; y < outHeight; ++y) {
-    const rawY = relY * y;
-    const yl = Math.floor(rawY);
-    const yh = Math.min(Math.ceil(rawY), inHeight - 1);
+  if (isBigIntTypedArray(valueArray)) {
+    const target = newArray as BigIntTypedArray;
+    for (let y = 0; y < outHeight; ++y) {
+      const rawY = relY * y;
+      const yl = Math.floor(rawY);
+      const yh = Math.min(Math.ceil(rawY), maxY);
+      const ty = rawY - yl;
+      const rowL = yl * inWidth * samples;
+      const rowH = yh * inWidth * samples;
+      const outRow = y * outWidth * samples;
 
-    for (let x = 0; x < outWidth; ++x) {
-      const rawX = relX * x;
-      const tx = rawX % 1;
-      const xl = Math.floor(rawX);
-      const xh = Math.min(Math.ceil(rawX), inWidth - 1);
+      for (let x = 0; x < outWidth; ++x) {
+        const rawX = relX * x;
+        const xl = Math.floor(rawX);
+        const xh = Math.min(Math.ceil(rawX), maxX);
+        const tx = rawX - xl;
+        const xlOff = xl * samples;
+        const xhOff = xh * samples;
+        const outPixel = outRow + x * samples;
 
-      for (let i = 0; i < samples; ++i) {
-        const ll = Number(valueArray[yl * inWidth * samples + xl * samples + i]);
-        const hl = Number(valueArray[yl * inWidth * samples + xh * samples + i]);
-        const lh = Number(valueArray[yh * inWidth * samples + xl * samples + i]);
-        const hh = Number(valueArray[yh * inWidth * samples + xh * samples + i]);
+        for (let i = 0; i < samples; ++i) {
+          const ll = Number(valueArray[rowL + xlOff + i]);
+          const hl = Number(valueArray[rowL + xhOff + i]);
+          const lh = Number(valueArray[rowH + xlOff + i]);
+          const hh = Number(valueArray[rowH + xhOff + i]);
 
-        const value = lerp(lerp(ll, hl, tx), lerp(lh, hh, tx), rawY % 1);
-        if (bigIntTarget) {
-          (newArray as BigIntTypedArray)[y * outWidth * samples + x * samples + i] = BigInt(
-            Math.round(value),
-          );
-        } else {
-          (newArray as NumericTypedArray)[y * outWidth * samples + x * samples + i] = value;
+          target[outPixel + i] = BigInt(Math.round(lerp(lerp(ll, hl, tx), lerp(lh, hh, tx), ty)));
+        }
+      }
+    }
+  } else {
+    const target = newArray as NumericTypedArray;
+    for (let y = 0; y < outHeight; ++y) {
+      const rawY = relY * y;
+      const yl = Math.floor(rawY);
+      const yh = Math.min(Math.ceil(rawY), maxY);
+      const ty = rawY - yl;
+      const rowL = yl * inWidth * samples;
+      const rowH = yh * inWidth * samples;
+      const outRow = y * outWidth * samples;
+
+      for (let x = 0; x < outWidth; ++x) {
+        const rawX = relX * x;
+        const xl = Math.floor(rawX);
+        const xh = Math.min(Math.ceil(rawX), maxX);
+        const tx = rawX - xl;
+        const xlOff = xl * samples;
+        const xhOff = xh * samples;
+        const outPixel = outRow + x * samples;
+
+        for (let i = 0; i < samples; ++i) {
+          const ll = valueArray[rowL + xlOff + i];
+          const hl = valueArray[rowL + xhOff + i];
+          const lh = valueArray[rowH + xlOff + i];
+          const hh = valueArray[rowH + xhOff + i];
+
+          target[outPixel + i] = lerp(lerp(ll, hl, tx), lerp(lh, hh, tx), ty);
         }
       }
     }

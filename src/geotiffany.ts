@@ -89,12 +89,14 @@ export {
   setLogger,
 };
 
+const utf8Decoder = new TextDecoder('utf-8');
+
 function readAscii(dataSlice: DataSlice, count: number, offset: bigint): string {
-  const bytes = new Uint8Array(count);
-  for (let i = 0; i < count; ++i) {
-    bytes[i] = dataSlice.readUint8(offset + BigInt(i));
-  }
-  return new TextDecoder('utf-8').decode(bytes);
+  const localOffset = Number(offset - dataSlice.sliceOffset);
+  const { dataView } = dataSlice;
+  return utf8Decoder.decode(
+    new Uint8Array(dataView.buffer, dataView.byteOffset + localOffset, count),
+  );
 }
 
 export class GeoTIFFImageIndexError extends Error {

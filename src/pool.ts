@@ -118,9 +118,16 @@ export class Pool {
   async destroy(): Promise<void> {
     if (this.workerWrappers) {
       const wrappers = await this.workerWrappers;
+      for (const wrapper of wrappers) {
+        finalizationRegistry.unregister(wrapper);
+      }
       await Promise.all(wrappers.map((worker) => worker.terminate()));
       this.workerWrappers = null;
     }
+  }
+
+  async [Symbol.asyncDispose](): Promise<void> {
+    await this.destroy();
   }
 }
 

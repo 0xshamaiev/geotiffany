@@ -29,6 +29,11 @@
       "types": "./src/compression/lerc-node.ts",
       "browser": "./dist/compression/lerc-browser.js",
       "default": "./dist/compression/lerc-node.js"
+    },
+    "#deflate": {
+      "types": "./src/compression/deflate-browser.ts",
+      "browser": "./dist/compression/deflate-browser.js",
+      "default": "./dist/compression/deflate-node.js"
     }
   },
   "files": [

@@ -18,6 +18,8 @@ import { safeNumber, toBigInt } from './utils.js';
 
 type FieldReadResult = TypedArray | string | number | bigint;
 
+const utf8Decoder = new TextDecoder('utf-8');
+
 function getArrayForSamples(fieldType: FieldType, count: number): TypedArray {
   switch (fieldType) {
     case fieldTypes.BYTE:
@@ -53,102 +55,180 @@ function getArrayForSamples(fieldType: FieldType, count: number): TypedArray {
   }
 }
 
-function readSingleValue(
-  dataSlice: DataSlice,
+function readSingleValueLocal(
+  dv: DataView,
   fieldType: FieldType,
-  offset: bigint,
+  localOffset: number,
+  littleEndian: boolean,
 ): number | bigint {
   switch (fieldType) {
     case fieldTypes.BYTE:
     case fieldTypes.ASCII:
     case fieldTypes.UNDEFINED:
-      return dataSlice.readUint8(offset);
+      return dv.getUint8(localOffset);
     case fieldTypes.SBYTE:
-      return dataSlice.readInt8(offset);
+      return dv.getInt8(localOffset);
     case fieldTypes.SHORT:
-      return dataSlice.readUint16(offset);
+      return dv.getUint16(localOffset, littleEndian);
     case fieldTypes.SSHORT:
-      return dataSlice.readInt16(offset);
+      return dv.getInt16(localOffset, littleEndian);
     case fieldTypes.LONG:
     case fieldTypes.IFD:
-      return dataSlice.readUint32(offset);
+    case fieldTypes.RATIONAL:
+      return dv.getUint32(localOffset, littleEndian);
     case fieldTypes.SLONG:
-      return dataSlice.readInt32(offset);
+    case fieldTypes.SRATIONAL:
+      return dv.getInt32(localOffset, littleEndian);
     case fieldTypes.LONG8:
     case fieldTypes.IFD8:
-      return dataSlice.readUint64(offset);
+      return dv.getBigUint64(localOffset, littleEndian);
     case fieldTypes.SLONG8:
-      return dataSlice.readInt64(offset);
-    case fieldTypes.RATIONAL:
-      return dataSlice.readUint32(offset);
-    case fieldTypes.SRATIONAL:
-      return dataSlice.readInt32(offset);
+      return dv.getBigInt64(localOffset, littleEndian);
     case fieldTypes.FLOAT:
-      return dataSlice.readFloat32(offset);
+      return dv.getFloat32(localOffset, littleEndian);
     case fieldTypes.DOUBLE:
-      return dataSlice.readFloat64(offset);
+      return dv.getFloat64(localOffset, littleEndian);
     default:
       throw new RangeError(`Invalid field type: ${fieldType}`);
   }
 }
 
-function getValues(
+function getValuesLocal(
   outValues: TypedArray | null,
-  dataSlice: DataSlice,
+  dv: DataView,
+  littleEndian: boolean,
   fieldType: FieldType,
   count: number,
-  offset: bigint,
+  localOffset: number,
   isArray: true,
 ): TypedArray;
-function getValues(
+function getValuesLocal(
   outValues: TypedArray | null,
-  dataSlice: DataSlice,
+  dv: DataView,
+  littleEndian: boolean,
   fieldType: FieldType,
   count: number,
-  offset: bigint,
+  localOffset: number,
   isArray?: boolean,
 ): FieldReadResult;
-function getValues(
+function getValuesLocal(
   outValues: TypedArray | null,
-  dataSlice: DataSlice,
+  dv: DataView,
+  littleEndian: boolean,
   fieldType: FieldType,
   count: number,
-  offset: bigint,
+  localOffset: number,
   isArray = false,
 ): FieldReadResult {
-  const fieldTypeLength = BigInt(getFieldTypeSize(fieldType));
-  const values = outValues ?? getArrayForSamples(fieldType, count);
-  const isRational = fieldType === fieldTypes.RATIONAL || fieldType === fieldTypes.SRATIONAL;
+  if (fieldType === fieldTypes.ASCII && outValues === null) {
+    return utf8Decoder.decode(new Uint8Array(dv.buffer, dv.byteOffset + localOffset, count));
+  }
 
-  if (!isRational) {
-    if (values instanceof BigUint64Array) {
-      for (let i = 0; i < count; ++i) {
-        values[i] = dataSlice.readUint64(offset + BigInt(i) * fieldTypeLength);
-      }
-    } else if (values instanceof BigInt64Array) {
-      for (let i = 0; i < count; ++i) {
-        values[i] = dataSlice.readInt64(offset + BigInt(i) * fieldTypeLength);
-      }
-    } else {
-      for (let i = 0; i < count; ++i) {
-        values[i] = readSingleValue(
-          dataSlice,
-          fieldType,
-          offset + BigInt(i) * fieldTypeLength,
-        ) as number;
-      }
+  const isRational = fieldType === fieldTypes.RATIONAL || fieldType === fieldTypes.SRATIONAL;
+  if (
+    count === 1 &&
+    !isArray &&
+    !isRational &&
+    fieldType !== fieldTypes.ASCII &&
+    outValues === null
+  ) {
+    return readSingleValueLocal(dv, fieldType, localOffset, littleEndian);
+  }
+
+  const values = outValues ?? getArrayForSamples(fieldType, count);
+  switch (fieldType) {
+    case fieldTypes.BYTE:
+    case fieldTypes.ASCII:
+    case fieldTypes.UNDEFINED: {
+      const out = values as Uint8Array;
+      out.set(new Uint8Array(dv.buffer, dv.byteOffset + localOffset, count));
+      break;
     }
-  } else {
-    const rationalValues = values as Uint32Array | Int32Array;
-    for (let i = 0; i < count; ++i) {
-      const pairOffset = offset + BigInt(i) * fieldTypeLength;
-      rationalValues[i * 2] = readSingleValue(dataSlice, fieldType, pairOffset) as number;
-      rationalValues[i * 2 + 1] = readSingleValue(dataSlice, fieldType, pairOffset + 4n) as number;
+    case fieldTypes.SBYTE: {
+      const out = values as Int8Array;
+      out.set(new Int8Array(dv.buffer, dv.byteOffset + localOffset, count));
+      break;
     }
+    case fieldTypes.SHORT: {
+      const out = values as Uint16Array;
+      for (let i = 0, off = localOffset; i < count; ++i, off += 2) {
+        out[i] = dv.getUint16(off, littleEndian);
+      }
+      break;
+    }
+    case fieldTypes.SSHORT: {
+      const out = values as Int16Array;
+      for (let i = 0, off = localOffset; i < count; ++i, off += 2) {
+        out[i] = dv.getInt16(off, littleEndian);
+      }
+      break;
+    }
+    case fieldTypes.LONG:
+    case fieldTypes.IFD: {
+      const out = values as Uint32Array;
+      for (let i = 0, off = localOffset; i < count; ++i, off += 4) {
+        out[i] = dv.getUint32(off, littleEndian);
+      }
+      break;
+    }
+    case fieldTypes.SLONG: {
+      const out = values as Int32Array;
+      for (let i = 0, off = localOffset; i < count; ++i, off += 4) {
+        out[i] = dv.getInt32(off, littleEndian);
+      }
+      break;
+    }
+    case fieldTypes.LONG8:
+    case fieldTypes.IFD8: {
+      const out = values as BigUint64Array;
+      for (let i = 0, off = localOffset; i < count; ++i, off += 8) {
+        out[i] = dv.getBigUint64(off, littleEndian);
+      }
+      break;
+    }
+    case fieldTypes.SLONG8: {
+      const out = values as BigInt64Array;
+      for (let i = 0, off = localOffset; i < count; ++i, off += 8) {
+        out[i] = dv.getBigInt64(off, littleEndian);
+      }
+      break;
+    }
+    case fieldTypes.RATIONAL: {
+      const out = values as Uint32Array;
+      for (let i = 0, off = localOffset; i < count; ++i, off += 8) {
+        out[i * 2] = dv.getUint32(off, littleEndian);
+        out[i * 2 + 1] = dv.getUint32(off + 4, littleEndian);
+      }
+      break;
+    }
+    case fieldTypes.SRATIONAL: {
+      const out = values as Int32Array;
+      for (let i = 0, off = localOffset; i < count; ++i, off += 8) {
+        out[i * 2] = dv.getInt32(off, littleEndian);
+        out[i * 2 + 1] = dv.getInt32(off + 4, littleEndian);
+      }
+      break;
+    }
+    case fieldTypes.FLOAT: {
+      const out = values as Float32Array;
+      for (let i = 0, off = localOffset; i < count; ++i, off += 4) {
+        out[i] = dv.getFloat32(off, littleEndian);
+      }
+      break;
+    }
+    case fieldTypes.DOUBLE: {
+      const out = values as Float64Array;
+      for (let i = 0, off = localOffset; i < count; ++i, off += 8) {
+        out[i] = dv.getFloat64(off, littleEndian);
+      }
+      break;
+    }
+    default:
+      throw new RangeError(`Invalid field type: ${fieldType}`);
   }
 
   if (fieldType === fieldTypes.ASCII) {
-    return new TextDecoder('utf-8').decode(values as Uint8Array);
+    return utf8Decoder.decode(values as Uint8Array);
   }
 
   if (count === 1 && !isArray && !isRational) {
@@ -201,18 +281,14 @@ class DeferredArray {
           },
         ])
         .then((data) => {
-          const dataSlice = new DataSlice(
-            data[0],
-            this.arrayOffset,
-            this.littleEndian,
-            this.bigTiff,
-          );
-          const result = getValues(
+          const dv = new DataView(data[0]);
+          const result = getValuesLocal(
             this.data,
-            dataSlice,
+            dv,
+            this.littleEndian,
             this.fieldType,
             this.length,
-            this.arrayOffset,
+            0,
             true,
           );
 
@@ -244,8 +320,12 @@ class DeferredArray {
             },
           ])
           .then((data) => {
-            const dataSlice = new DataSlice(data[0], offset, this.littleEndian, this.bigTiff);
-            const value = readSingleValue(dataSlice, this.fieldType, offset);
+            const value = readSingleValueLocal(
+              new DataView(data[0]),
+              this.fieldType,
+              0,
+              this.littleEndian,
+            );
 
             if (this.data instanceof BigUint64Array || this.data instanceof BigInt64Array) {
               this.data[index] = value as bigint;
@@ -450,9 +530,10 @@ export class ImageFileDirectoryParser {
   async parseFileDirectoryAt(offset: bigint | number): Promise<ImageFileDirectory> {
     const startOffset = toBigInt(offset);
     const entrySize = this.bigTiff ? 20 : 12;
-    const entrySizeBig = BigInt(entrySize);
     const offsetSize = this.bigTiff ? 8 : 2;
-    const offsetSizeBig = BigInt(offsetSize);
+    const inlineByteLimit = this.bigTiff ? 8 : 4;
+    const valueOffsetDelta = this.bigTiff ? 12 : 8;
+    const littleEndian = this.littleEndian;
 
     let dataSlice = await this.getSlice(startOffset);
     const numDirEntries = this.bigTiff
@@ -468,60 +549,71 @@ export class ImageFileDirectoryParser {
     const deferredFields = new Map<number, () => Promise<unknown>>();
     const deferredArrays = new Map<number, DeferredArray>();
 
-    let i = startOffset + offsetSizeBig;
-    for (let entryCount = 0; entryCount < numDirEntries; i += entrySizeBig, ++entryCount) {
-      const fieldTag = dataSlice.readUint16(i);
-      const fieldType = dataSlice.readUint16(i + 2n) as FieldType;
+    const dv = dataSlice.dataView;
+    const sliceOffset = dataSlice.sliceOffset;
+    const sliceTop = dataSlice.sliceTop;
+    const startLocal = Number(startOffset - sliceOffset);
+
+    let localPos = startLocal + offsetSize;
+    for (let entryCount = 0; entryCount < numDirEntries; localPos += entrySize, ++entryCount) {
+      const fieldTag = dv.getUint16(localPos, littleEndian);
+      const fieldType = dv.getUint16(localPos + 2, littleEndian) as FieldType;
       const typeCount = this.bigTiff
-        ? safeNumber(dataSlice.readUint64(i + 4n))
-        : dataSlice.readUint32(i + 4n);
+        ? safeNumber(dv.getBigUint64(localPos + 4, littleEndian))
+        : dv.getUint32(localPos + 4, littleEndian);
 
       let fieldValues: unknown = null;
       let deferredFieldValues: (() => Promise<unknown>) | null = null;
       let deferredArray: DeferredArray | null = null;
 
       const fieldTypeLength = getFieldTypeSize(fieldType);
-      const valueOffset = i + (this.bigTiff ? 12n : 8n);
-      const isArray = tagDefinitions[fieldTag]?.isArray ?? false;
-      const eager = tagDefinitions[fieldTag]?.eager || this.eager;
+      const valueLocalOffset = localPos + valueOffsetDelta;
+      const tagDef = tagDefinitions[fieldTag];
+      const isArray = tagDef?.isArray ?? false;
+      const eager = tagDef?.eager || this.eager;
 
-      if (fieldTypeLength * typeCount <= (this.bigTiff ? 8 : 4)) {
-        fieldValues = getValues(
-          getArrayForSamples(fieldType, typeCount),
-          dataSlice,
+      if (fieldTypeLength * typeCount <= inlineByteLimit) {
+        fieldValues = getValuesLocal(
+          null,
+          dv,
+          littleEndian,
           fieldType,
           typeCount,
-          valueOffset,
+          valueLocalOffset,
           isArray,
         );
       } else {
-        const actualOffset = dataSlice.readOffset(valueOffset);
+        const actualOffset = this.bigTiff
+          ? dv.getBigUint64(valueLocalOffset, littleEndian)
+          : BigInt(dv.getUint32(valueLocalOffset, littleEndian));
         const length = fieldTypeLength * typeCount;
 
-        if (dataSlice.covers(actualOffset, length)) {
-          fieldValues = getValues(
-            getArrayForSamples(fieldType, typeCount),
-            dataSlice,
+        if (sliceOffset <= actualOffset && sliceTop >= actualOffset + BigInt(length)) {
+          fieldValues = getValuesLocal(
+            null,
+            dv,
+            littleEndian,
             fieldType,
             typeCount,
-            actualOffset,
+            Number(actualOffset - sliceOffset),
             isArray,
           );
         } else if (eager) {
           const fieldDataSlice = await this.getSlice(actualOffset, length);
-          fieldValues = getValues(
-            getArrayForSamples(fieldType, typeCount),
-            fieldDataSlice,
+          fieldValues = getValuesLocal(
+            null,
+            fieldDataSlice.dataView,
+            littleEndian,
             fieldType,
             typeCount,
-            actualOffset,
+            Number(actualOffset - fieldDataSlice.sliceOffset),
             isArray,
           );
         } else if (isArray) {
           deferredArray = new DeferredArray(
             this.source,
             actualOffset,
-            this.littleEndian,
+            littleEndian,
             this.bigTiff,
             fieldType,
             typeCount,
@@ -529,12 +621,13 @@ export class ImageFileDirectoryParser {
         } else {
           deferredFieldValues = async () => {
             const fieldDataSlice = await this.getSlice(actualOffset, length);
-            return getValues(
-              getArrayForSamples(fieldType, typeCount),
-              fieldDataSlice,
+            return getValuesLocal(
+              null,
+              fieldDataSlice.dataView,
+              littleEndian,
               fieldType,
               typeCount,
-              actualOffset,
+              Number(actualOffset - fieldDataSlice.sliceOffset),
               isArray,
             );
           };
@@ -550,9 +643,10 @@ export class ImageFileDirectoryParser {
       }
     }
 
-    const nextIFDByteOffset = dataSlice.readOffset(
-      startOffset + offsetSizeBig + entrySizeBig * BigInt(numDirEntries),
-    );
+    const nextIfdLocal = startLocal + offsetSize + entrySize * numDirEntries;
+    const nextIFDByteOffset = this.bigTiff
+      ? dv.getBigUint64(nextIfdLocal, littleEndian)
+      : BigInt(dv.getUint32(nextIfdLocal, littleEndian));
 
     return new ImageFileDirectory(
       actualizedFields,

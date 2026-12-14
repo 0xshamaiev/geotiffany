@@ -73,6 +73,7 @@ export default defineConfig({
           alias: {
             '#worker-create': fileURLToPath(new URL('./src/worker/create-node.ts', root)),
             '#lerc-loader': fileURLToPath(new URL('./src/compression/lerc-node.ts', root)),
+            '#deflate': fileURLToPath(new URL('./src/compression/deflate-node.ts', root)),
           },
         },
         test: {
@@ -88,6 +89,7 @@ export default defineConfig({
           alias: {
             '#worker-create': fileURLToPath(new URL('./src/worker/create-browser.ts', root)),
             '#lerc-loader': fileURLToPath(new URL('./src/compression/lerc-browser.ts', root)),
+            '#deflate': fileURLToPath(new URL('./src/compression/deflate-browser.ts', root)),
           },
         },
         worker: {

@@ -13,6 +13,8 @@ export interface RegistryEntry {
   importFn: DecoderImportFn;
   decoderParameterFn: DecoderParameterFn;
   preferWorker: boolean;
+  cachedConstructor?: DecoderConstructor;
+  pendingImport?: Promise<DecoderConstructor>;
 }
 
 const registry = new Map<number | undefined, RegistryEntry>();
@@ -73,7 +75,20 @@ export async function getDecoder(
   if (!entry) {
     throw new Error(`Unknown compression method identifier: ${compression}`);
   }
-  const Decoder = await entry.importFn();
+  if (entry.cachedConstructor) {
+    return new entry.cachedConstructor(decoderParameters);
+  }
+  entry.pendingImport ??= entry.importFn().then(
+    (Decoder) => {
+      entry.cachedConstructor = Decoder;
+      return Decoder;
+    },
+    (err) => {
+      entry.pendingImport = undefined;
+      throw err;
+    },
+  );
+  const Decoder = await entry.pendingImport;
   return new Decoder(decoderParameters);
 }
 

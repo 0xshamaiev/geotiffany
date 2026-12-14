@@ -36,6 +36,10 @@ export default class DataSlice {
     return this._dataView.buffer;
   }
 
+  get dataView(): DataView {
+    return this._dataView;
+  }
+
   private localOffset(offset: bigint | number): number {
     const off = typeof offset === 'bigint' ? offset : BigInt(offset);
     return Number(off - this._sliceOffset);
