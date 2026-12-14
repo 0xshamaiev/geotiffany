@@ -600,6 +600,40 @@ describe('ifdRequestTests', () => {
       }),
     );
   });
+
+  it('rejects a self-referencing IFD chain', async () => {
+    const buffer = new ArrayBuffer(14);
+    const view = new DataView(buffer);
+    view.setUint16(0, 0x4949, true);
+    view.setUint16(2, 42, true);
+    view.setUint32(4, 8, true);
+    view.setUint16(8, 0, true);
+    view.setUint32(10, 8, true);
+
+    const tiff = await fromArrayBuffer(buffer);
+    await expect(tiff.getImageCount()).rejects.toThrow(
+      'Invalid TIFF: cyclic IFD chain at byte offset 8',
+    );
+  });
+
+  it('rejects a multi-IFD cyclic directory chain', async () => {
+    const buffer = new ArrayBuffer(20);
+    const view = new DataView(buffer);
+    view.setUint16(0, 0x4949, true);
+    view.setUint16(2, 42, true);
+    view.setUint32(4, 8, true);
+    view.setUint16(8, 0, true);
+    view.setUint32(10, 14, true);
+    view.setUint16(14, 0, true);
+    view.setUint32(16, 8, true);
+
+    const tiff = await fromArrayBuffer(buffer);
+    expect(await tiff.getImage(0)).toBeTruthy();
+    expect(await tiff.getImage(1)).toBeTruthy();
+    await expect(tiff.getImageCount()).rejects.toThrow(
+      'Invalid TIFF: cyclic IFD chain at byte offset 8',
+    );
+  });
 });
 
 describe('Empty tile tests', () => {

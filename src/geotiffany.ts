@@ -236,6 +236,7 @@ export class GeoTIFF extends GeoTIFFBase {
   readonly firstIFDOffset: bigint;
   readonly cache: boolean;
   readonly ifdRequests: Array<Promise<ImageFileDirectory> | undefined>;
+  readonly visitedIFDOffsets: Set<bigint>;
   private ghostValues: Record<string, string> | null;
 
   constructor(
@@ -253,6 +254,7 @@ export class GeoTIFF extends GeoTIFFBase {
     this.firstIFDOffset = toBigInt(firstIFDOffset);
     this.cache = options.cache || false;
     this.ifdRequests = [];
+    this.visitedIFDOffsets = new Set([this.firstIFDOffset]);
     this.ghostValues = null;
   }
 
@@ -295,10 +297,15 @@ export class GeoTIFF extends GeoTIFFBase {
         throw new Error('Previous IFD request missing');
       }
       const previousIfd = await previousPromise;
-      if (previousIfd.nextIFDByteOffset === 0n) {
+      const { nextIFDByteOffset } = previousIfd;
+      if (nextIFDByteOffset === 0n) {
         throw new GeoTIFFImageIndexError(index);
       }
-      return this.parser.parseFileDirectoryAt(previousIfd.nextIFDByteOffset);
+      if (this.visitedIFDOffsets.has(nextIFDByteOffset)) {
+        throw new Error(`Invalid TIFF: cyclic IFD chain at byte offset ${nextIFDByteOffset}`);
+      }
+      this.visitedIFDOffsets.add(nextIFDByteOffset);
+      return this.parser.parseFileDirectoryAt(nextIFDByteOffset);
     })();
     this.ifdRequests[index] = req;
     return req;
