@@ -682,6 +682,11 @@ describe('RGB-tests', () => {
     return image.readRasters(options);
   })();
 
+  it('should work with CMYK files', async () => {
+    const tiff = await GeoTIFF.fromSource(createSource('cmyk.tif'));
+    await performRGBTest(tiff, options, comparisonRaster, 1);
+  });
+
   it('should work with YCbCr files', async () => {
     const tiff = await GeoTIFF.fromSource(createSource('ycbcr.tif'));
     await performRGBTest(tiff, options, comparisonRaster, 27);
@@ -804,6 +809,27 @@ describe('RGB-tests for CIELab images', () => {
         expect(Math.abs(value - expected[i])).toBeLessThanOrEqual(1);
       });
     }
+  });
+});
+
+describe('RGB-tests for CMYK images', () => {
+  it('should map CMYK samples to the full 0-255 range', async () => {
+    const cmyk = new Uint8Array([
+      0, 0, 0, 0, 0, 0, 0, 255, 255, 0, 0, 0, 0, 0, 0, 128, 10, 20, 30, 40,
+    ]);
+    const buffer = writeArrayBuffer(cmyk, {
+      width: 5,
+      height: 1,
+      SamplesPerPixel: 4,
+      PhotometricInterpretation: 5,
+    });
+    const tiff = await fromArrayBuffer(buffer);
+    const image = await tiff.getImage();
+    const rgb = (await image.readRGB({ interleave: true })) as Uint8Array;
+
+    expect(Array.from(rgb)).toEqual([
+      255, 255, 255, 0, 0, 0, 0, 255, 255, 127, 127, 127, 207, 198, 190,
+    ]);
   });
 });
 

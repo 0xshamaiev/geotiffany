@@ -47,9 +47,9 @@ export function fromCMYK(cmykRaster: TypedArrayWithDimensions): Uint8Array {
     const y = Number(cmykRaster[i + 2]);
     const k = Number(cmykRaster[i + 3]);
 
-    rgbRaster[j] = 255 * ((255 - c) / 256) * ((255 - k) / 256);
-    rgbRaster[j + 1] = 255 * ((255 - m) / 256) * ((255 - k) / 256);
-    rgbRaster[j + 2] = 255 * ((255 - y) / 256) * ((255 - k) / 256);
+    rgbRaster[j] = Math.round(((255 - c) * (255 - k)) / 255);
+    rgbRaster[j + 1] = Math.round(((255 - m) * (255 - k)) / 255);
+    rgbRaster[j + 2] = Math.round(((255 - y) * (255 - k)) / 255);
   }
   return rgbRaster;
 }
