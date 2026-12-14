@@ -59,12 +59,16 @@ export function addDecoder(
 export async function getDecoderParameters(
   compression: number | undefined,
   fileDirectory: ImageFileDirectory,
+  littleEndian = true,
 ): Promise<BaseDecoderParameters> {
   const entry = registry.get(compression);
   if (!entry) {
     throw new Error(`Unknown compression method identifier: ${compression}`);
   }
-  return entry.decoderParameterFn(fileDirectory);
+  return {
+    littleEndian,
+    ...(await entry.decoderParameterFn(fileDirectory)),
+  };
 }
 
 export async function getDecoder(
