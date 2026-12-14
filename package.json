@@ -1,6 +1,6 @@
 {
   "name": "geotiffany",
-  "version": "3.0.0-alpha.0",
+  "version": "3.0.0",
   "description": "Lean GeoTIFF and BigTIFF decoder for browsers and Node, built on web standards",
   "keywords": [
     "TIFF",
