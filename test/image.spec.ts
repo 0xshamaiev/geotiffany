@@ -347,3 +347,89 @@ describe('GeoTIFFImage unpadded edge tiles', () => {
     expect(Array.from(band as Uint16Array)).toEqual(Array.from(expected));
   });
 });
+
+describe('GeoTIFFImage short SampleFormat fallback', () => {
+  it('falls back to 1 when SampleFormat has fewer entries than SamplesPerPixel', async () => {
+    const pixels = new Uint8Array([10, 20, 30, 255, 40, 50, 60, 128]); // 2x1 RGBA
+    const ifd = new ImageFileDirectory(
+      new Map<number, unknown>([
+        [256, 2],
+        [257, 1],
+        [258, new Uint16Array([8, 8, 8, 8])],
+        [259, 1],
+        [273, new Uint32Array([0])],
+        [277, 4],
+        [278, 1],
+        [279, new Uint32Array([pixels.byteLength])],
+        [284, 1],
+        // Only 3 entries for a 4-sample image (alpha sample missing)
+        [339, new Uint16Array([1, 1, 1])],
+      ]),
+      new Map(),
+      new Map(),
+      0n,
+    );
+
+    const image = new GeoTIFFImage(ifd, true, false, makeBufferSource(pixels.buffer));
+    expect(image.getSampleFormat(3)).toBe(1);
+    const rasters = await image.readRasters();
+    expect(Array.from(rasters[3] as Uint8Array)).toEqual([255, 128]);
+  });
+
+  it('reuses a single-entry SampleFormat across all bands', async () => {
+    const floats = new Float32Array([1.5, 2.5, 3.5]); // 1x1, 3 bands
+    const ifd = new ImageFileDirectory(
+      new Map<number, unknown>([
+        [256, 1],
+        [257, 1],
+        [258, new Uint16Array([32, 32, 32])],
+        [259, 1],
+        [273, new Uint32Array([0])],
+        [277, 3],
+        [278, 1],
+        [279, new Uint32Array([floats.byteLength])],
+        [284, 1],
+        // Single-entry SampleFormat=[3] for a 3-band Float32 image
+        [339, new Uint16Array([3])],
+      ]),
+      new Map(),
+      new Map(),
+      0n,
+    );
+
+    const image = new GeoTIFFImage(ifd, true, false, makeBufferSource(floats.buffer));
+    expect(image.getSampleFormat(0)).toBe(3);
+    expect(image.getSampleFormat(1)).toBe(3);
+    expect(image.getSampleFormat(2)).toBe(3);
+    const rasters = await image.readRasters();
+    expect(Array.from(rasters[0] as Float32Array)).toEqual([1.5]);
+    expect(Array.from(rasters[1] as Float32Array)).toEqual([2.5]);
+    expect(Array.from(rasters[2] as Float32Array)).toEqual([3.5]);
+  });
+
+  it('defaults to 1 when SampleFormat is empty', async () => {
+    const pixels = new Uint8Array([7, 8]);
+    const ifd = new ImageFileDirectory(
+      new Map<number, unknown>([
+        [256, 2],
+        [257, 1],
+        [258, new Uint16Array([8])],
+        [259, 1],
+        [273, new Uint32Array([0])],
+        [277, 1],
+        [278, 1],
+        [279, new Uint32Array([pixels.byteLength])],
+        [284, 1],
+        [339, new Uint16Array([])],
+      ]),
+      new Map(),
+      new Map(),
+      0n,
+    );
+
+    const image = new GeoTIFFImage(ifd, true, false, makeBufferSource(pixels.buffer));
+    expect(image.getSampleFormat(0)).toBe(1);
+    const interleaved = await image.readRasters({ interleave: true });
+    expect(Array.from(interleaved as Uint8Array)).toEqual([7, 8]);
+  });
+});

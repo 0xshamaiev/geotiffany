@@ -628,10 +628,7 @@ export class GeoTIFFImage {
   }
 
   getReaderForSample(sampleIndex: number): SampleReader {
-    const sampleFormat = this.fileDirectory.getValue('SampleFormat') as
-      | ArrayLike<number>
-      | undefined;
-    const format = sampleFormat ? sampleFormat[sampleIndex] : 1;
+    const format = this.getSampleFormat(sampleIndex);
     const bitsPerSample = (
       (this.fileDirectory.getValue('BitsPerSample') || []) as ArrayLike<number>
     )[sampleIndex];
@@ -687,8 +684,21 @@ export class GeoTIFFImage {
   getSampleFormat(sampleIndex = 0): number {
     const sampleFormat = this.fileDirectory.getValue('SampleFormat') as
       | ArrayLike<number>
+      | number
       | undefined;
-    return sampleFormat ? sampleFormat[sampleIndex] : 1;
+    if (sampleFormat === undefined) {
+      return 1;
+    }
+    if (typeof sampleFormat === 'number') {
+      return sampleFormat;
+    }
+    if (sampleIndex < sampleFormat.length && sampleFormat[sampleIndex] !== undefined) {
+      return sampleFormat[sampleIndex];
+    }
+    if (sampleFormat.length === 1 && sampleFormat[0] !== undefined) {
+      return sampleFormat[0];
+    }
+    return 1;
   }
 
   getBitsPerSample(sampleIndex = 0): number {
@@ -1200,8 +1210,16 @@ export class GeoTIFFImage {
     let valueArrays: TypedArray | TypedArray[];
     if (interleave) {
       const { fileDirectory } = this;
-      const sampleFormat = fileDirectory.getValue('SampleFormat') as ArrayLike<number> | undefined;
-      const format = sampleFormat ? Math.max(...Array.from(sampleFormat, Number)) : 1;
+      const sampleFormat = fileDirectory.getValue('SampleFormat') as
+        | ArrayLike<number>
+        | number
+        | undefined;
+      const format =
+        typeof sampleFormat === 'number'
+          ? sampleFormat
+          : sampleFormat && sampleFormat.length > 0
+            ? Math.max(...Array.from(sampleFormat, Number))
+            : 1;
       if (format !== 1 && format !== 2 && format !== 3) {
         throw new Error('Unsupported sample format for interleaved data. Must be 1, 2, or 3.');
       }
