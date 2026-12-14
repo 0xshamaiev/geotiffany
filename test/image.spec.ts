@@ -5,6 +5,7 @@ import {
   fromArrayBuffer,
   GeoTIFFImage,
   ImageFileDirectory,
+  makeBufferSource,
   writeArrayBuffer,
 } from '../src/geotiffany.js';
 
@@ -188,5 +189,161 @@ describe('GeoTIFFImage georeferencing', () => {
     expect(image.getResolution()).toEqual([10, -10, 0]);
     expect(image.getBoundingBox()).toEqual([500000, 4499940, 500140, 4500080]);
     expect(image.getBoundingBox(true)).toEqual([500000, 4499900, 500100, 4500000]);
+  });
+});
+
+describe('GeoTIFFImage unpadded edge tiles', () => {
+  it('reads 3-band RGB tiled image with unpadded right and bottom edge tiles', async () => {
+    const width = 5;
+    const height = 5;
+    const tileWidth = 4;
+    const tileHeight = 4;
+    const samplesPerPixel = 3;
+
+    // Ground truth pixels: unique (r, g, b) per (x, y)
+    const expected = new Uint8Array(width * height * samplesPerPixel);
+    for (let y = 0; y < height; ++y) {
+      for (let x = 0; x < width; ++x) {
+        const idx = (y * width + x) * 3;
+        expected[idx] = x * 40 + 10;
+        expected[idx + 1] = y * 40 + 20;
+        expected[idx + 2] = (x + y) * 20 + 5;
+      }
+    }
+
+    // Build 4 unpadded tiles: (4x4), (1x4), (4x1), (1x1)
+    const tileDims: Array<[number, number, number, number]> = [
+      [0, 0, 4, 4],
+      [4, 0, 1, 4],
+      [0, 4, 4, 1],
+      [4, 4, 1, 1],
+    ];
+    const tileBuffers: Uint8Array[] = [];
+    for (const [tx, ty, tw, th] of tileDims) {
+      const buf = new Uint8Array(tw * th * samplesPerPixel);
+      for (let y = 0; y < th; ++y) {
+        for (let x = 0; x < tw; ++x) {
+          const srcIdx = ((ty + y) * width + (tx + x)) * 3;
+          const dstIdx = (y * tw + x) * 3;
+          buf[dstIdx] = expected[srcIdx];
+          buf[dstIdx + 1] = expected[srcIdx + 1];
+          buf[dstIdx + 2] = expected[srcIdx + 2];
+        }
+      }
+      tileBuffers.push(buf);
+    }
+
+    const totalSize = tileBuffers.reduce((s, b) => s + b.byteLength, 0);
+    const backing = new Uint8Array(totalSize);
+    const offsets: number[] = [];
+    const counts: number[] = [];
+    let cursor = 0;
+    for (const buf of tileBuffers) {
+      offsets.push(cursor);
+      counts.push(buf.byteLength);
+      backing.set(buf, cursor);
+      cursor += buf.byteLength;
+    }
+
+    const ifd = new ImageFileDirectory(
+      new Map<number, unknown>([
+        [256, width],
+        [257, height],
+        [258, new Uint16Array([8, 8, 8])],
+        [259, 1],
+        [262, 2],
+        [277, samplesPerPixel],
+        [284, 1],
+        [322, tileWidth],
+        [323, tileHeight],
+        [324, new Uint32Array(offsets)],
+        [325, new Uint32Array(counts)],
+        [339, new Uint16Array([1, 1, 1])],
+      ]),
+      new Map(),
+      new Map(),
+      0n,
+    );
+
+    const image = new GeoTIFFImage(ifd, true, false, makeBufferSource(backing.buffer));
+
+    const interleaved = await image.readRasters({ interleave: true });
+    expect(Array.from(interleaved as Uint8Array)).toEqual(Array.from(expected));
+
+    const planar = await image.readRasters({ interleave: false });
+    for (let c = 0; c < 3; ++c) {
+      const band = Array.from(planar[c] as Uint8Array);
+      const expectedBand = Array.from({ length: width * height }, (_, i) => expected[i * 3 + c]);
+      expect(band).toEqual(expectedBand);
+    }
+
+    const rgb = await image.readRGB({ interleave: true });
+    expect(Array.from(rgb as Uint8Array)).toEqual(Array.from(expected));
+  });
+
+  it('reads big-endian Uint16 tiled image with unpadded edge tiles via DataView path', async () => {
+    const width = 5;
+    const height = 5;
+    const tileWidth = 4;
+    const tileHeight = 4;
+
+    const expected = new Uint16Array(width * height);
+    for (let i = 0; i < expected.length; ++i) {
+      expected[i] = 1000 + i * 17;
+    }
+
+    const tileDims: Array<[number, number, number, number]> = [
+      [0, 0, 4, 4],
+      [4, 0, 1, 4],
+      [0, 4, 4, 1],
+      [4, 4, 1, 1],
+    ];
+    const tileBuffers: Uint8Array[] = [];
+    for (const [tx, ty, tw, th] of tileDims) {
+      const buf = new ArrayBuffer(tw * th * 2);
+      const dv = new DataView(buf);
+      for (let y = 0; y < th; ++y) {
+        for (let x = 0; x < tw; ++x) {
+          dv.setUint16((y * tw + x) * 2, expected[(ty + y) * width + (tx + x)], false);
+        }
+      }
+      tileBuffers.push(new Uint8Array(buf));
+    }
+
+    const totalSize = tileBuffers.reduce((s, b) => s + b.byteLength, 0);
+    const backing = new Uint8Array(totalSize);
+    const offsets: number[] = [];
+    const counts: number[] = [];
+    let cursor = 0;
+    for (const buf of tileBuffers) {
+      offsets.push(cursor);
+      counts.push(buf.byteLength);
+      backing.set(buf, cursor);
+      cursor += buf.byteLength;
+    }
+
+    const ifd = new ImageFileDirectory(
+      new Map<number, unknown>([
+        [256, width],
+        [257, height],
+        [258, new Uint16Array([16])],
+        [259, 1],
+        [277, 1],
+        [284, 1],
+        [322, tileWidth],
+        [323, tileHeight],
+        [324, new Uint32Array(offsets)],
+        [325, new Uint32Array(counts)],
+        [339, new Uint16Array([1])],
+      ]),
+      new Map(),
+      new Map(),
+      0n,
+    );
+
+    // littleEndian = false exercises the DataView path on little-endian hosts
+    const image = new GeoTIFFImage(ifd, false, false, makeBufferSource(backing.buffer));
+    const [band] = await image.readRasters();
+    expect(Array.from(band as Uint16Array)).toEqual(Array.from(expected));
   });
 });

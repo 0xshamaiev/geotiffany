@@ -62,6 +62,31 @@ type SampleReader = (this: DataView, byteOffset: number, littleEndian?: boolean)
 
 const HOST_LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
 
+function resolveTileStrideWidth(
+  byteLength: number,
+  tileWidth: number,
+  blockHeight: number,
+  clippedWidth: number,
+  clippedHeight: number,
+  bytesPerPixel: number,
+): number {
+  if (clippedWidth < tileWidth && byteLength < tileWidth * blockHeight * bytesPerPixel) {
+    if (byteLength === clippedWidth * clippedHeight * bytesPerPixel) {
+      return clippedWidth;
+    }
+    if (byteLength === tileWidth * clippedHeight * bytesPerPixel) {
+      return tileWidth;
+    }
+    if (byteLength === clippedWidth * blockHeight * bytesPerPixel) {
+      return clippedWidth;
+    }
+    if (byteLength < tileWidth * clippedHeight * bytesPerPixel) {
+      return clippedWidth;
+    }
+  }
+  return tileWidth;
+}
+
 function copyContiguousRows(
   srcBuffer: ArrayBuffer,
   dstBuffer: ArrayBufferLike,
@@ -876,12 +901,25 @@ export class GeoTIFFImage {
               );
               const yStart = Math.max(0, imageWindow[1] - firstLine);
               const xStart = Math.max(0, imageWindow[0] - firstCol);
+              if (xStart >= xmax || yStart >= ymax) {
+                return;
+              }
+              const clippedWidth = Math.min(tileWidth, imageWidth - firstCol);
+              const clippedHeight = Math.min(blockHeight, imageHeight - firstLine);
+              const effectiveTileWidth = resolveTileStrideWidth(
+                tile.data.byteLength,
+                tileWidth,
+                blockHeight,
+                clippedWidth,
+                clippedHeight,
+                bytesPerPixel,
+              );
 
               copyContiguousRows(
                 tile.data,
                 target.buffer,
                 target.byteOffset,
-                tileWidth * bytesPerPixel,
+                effectiveTileWidth * bytesPerPixel,
                 windowWidth * bytesPerPixel,
                 xStart * bytesPerPixel,
                 (xStart + firstCol - imageWindow[0]) * bytesPerPixel,
@@ -949,6 +987,16 @@ export class GeoTIFFImage {
             if (xStart >= xmax || yStart >= ymax) {
               return;
             }
+            const clippedWidth = Math.min(tileWidth, imageWidth - firstCol);
+            const clippedHeight = Math.min(blockHeight, imageHeight - firstLine);
+            const effectiveTileWidth = resolveTileStrideWidth(
+              buffer.byteLength,
+              tileWidth,
+              blockHeight,
+              clippedWidth,
+              clippedHeight,
+              sampleBytesPerPixel,
+            );
 
             if (canBitCopy) {
               if (!interleave && sampleBytesPerPixel === byteSize && sampleOffset === 0) {
@@ -956,7 +1004,7 @@ export class GeoTIFFImage {
                   buffer,
                   target.buffer,
                   target.byteOffset,
-                  tileWidth * byteSize,
+                  effectiveTileWidth * byteSize,
                   windowWidth * byteSize,
                   xStart * byteSize,
                   (xStart + firstCol - imageWindow[0]) * byteSize,
@@ -971,7 +1019,7 @@ export class GeoTIFFImage {
                   buffer,
                   target.buffer,
                   target.byteOffset,
-                  tileWidth,
+                  effectiveTileWidth,
                   windowWidth,
                   sampleBytesPerPixel / byteSize,
                   sampleOffset / byteSize,
@@ -995,7 +1043,7 @@ export class GeoTIFFImage {
               if (isBigIntTypedArray(target)) {
                 for (let y = yStart; y < ymax; ++y) {
                   for (let x = xStart; x < xmax; ++x) {
-                    const pixelOffset = (y * tileWidth + x) * sampleBytesPerPixel;
+                    const pixelOffset = (y * effectiveTileWidth + x) * sampleBytesPerPixel;
                     const value = reader.call(
                       dataView,
                       pixelOffset + sampleOffset,
@@ -1013,7 +1061,7 @@ export class GeoTIFFImage {
                 const numTarget = target as NumericTypedArray;
                 for (let y = yStart; y < ymax; ++y) {
                   for (let x = xStart; x < xmax; ++x) {
-                    const pixelOffset = (y * tileWidth + x) * sampleBytesPerPixel;
+                    const pixelOffset = (y * effectiveTileWidth + x) * sampleBytesPerPixel;
                     const value = reader.call(
                       dataView,
                       pixelOffset + sampleOffset,
@@ -1030,7 +1078,7 @@ export class GeoTIFFImage {
             } else if (isBigIntTypedArray(target)) {
               for (let y = yStart; y < ymax; ++y) {
                 for (let x = xStart; x < xmax; ++x) {
-                  const pixelOffset = (y * tileWidth + x) * sampleBytesPerPixel;
+                  const pixelOffset = (y * effectiveTileWidth + x) * sampleBytesPerPixel;
                   const value = reader.call(
                     dataView,
                     pixelOffset + sampleOffset,
@@ -1046,7 +1094,7 @@ export class GeoTIFFImage {
               const numTarget = target as NumericTypedArray;
               for (let y = yStart; y < ymax; ++y) {
                 for (let x = xStart; x < xmax; ++x) {
-                  const pixelOffset = (y * tileWidth + x) * sampleBytesPerPixel;
+                  const pixelOffset = (y * effectiveTileWidth + x) * sampleBytesPerPixel;
                   const value = reader.call(
                     dataView,
                     pixelOffset + sampleOffset,
