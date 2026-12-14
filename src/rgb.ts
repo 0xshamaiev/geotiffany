@@ -4,7 +4,7 @@ export function fromWhiteIsZero(raster: TypedArrayWithDimensions, max: number): 
   const { width, height } = raster;
   const rgbRaster = new Uint8Array(width * height * 3);
   for (let i = 0, j = 0; i < raster.length; ++i, j += 3) {
-    const value = 256 - (Number(raster[i]) / max) * 256;
+    const value = 255 - Math.round((Number(raster[i]) / max) * 255);
     rgbRaster[j] = value;
     rgbRaster[j + 1] = value;
     rgbRaster[j + 2] = value;
@@ -16,7 +16,7 @@ export function fromBlackIsZero(raster: TypedArrayWithDimensions, max: number): 
   const { width, height } = raster;
   const rgbRaster = new Uint8Array(width * height * 3);
   for (let i = 0, j = 0; i < raster.length; ++i, j += 3) {
-    const value = (Number(raster[i]) / max) * 256;
+    const value = Math.round((Number(raster[i]) / max) * 255);
     rgbRaster[j] = value;
     rgbRaster[j + 1] = value;
     rgbRaster[j + 2] = value;

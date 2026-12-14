@@ -837,7 +837,7 @@ export class GeoTIFFImage {
       signal,
     });
 
-    const max = 2 ** this.getBitsPerSample(0);
+    const max = 2 ** this.getBitsPerSample(0) - 1;
     let data: Uint8Array | Uint8ClampedArray | TypedArray[];
     switch (pi) {
       case photometricInterpretations.WhiteIsZero:
