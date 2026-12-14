@@ -1,115 +1,68 @@
 {
-  "name": "geotiff",
-  "version": "3.1.0",
-  "description": "GeoTIFF image decoding in JavaScript",
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/geotiffjs/geotiff.js.git"
-  },
+  "name": "geotiffany",
+  "version": "3.0.0-alpha.0",
+  "description": "Modern ESM-only TypeScript GeoTIFF & BigTIFF decoder",
   "keywords": [
     "TIFF",
+    "BigTIFF",
     "GeoTIFF",
     "image",
-    "raster"
+    "raster",
+    "ESM",
+    "TypeScript"
   ],
   "type": "module",
-  "main": "dist-node/geotiff.js",
-  "module": "dist-module/geotiff.js",
-  "jsdelivr": "dist-browser/geotiff.js",
-  "unpkg": "dist-browser/geotiff.js",
+  "sideEffects": false,
   "exports": {
     ".": {
-      "import": "./dist-module/geotiff.js",
-      "require": "./dist-node/geotiff.js",
-      "browser": "./dist-browser/geotiff.js"
+      "types": "./dist/geotiffany.d.ts",
+      "default": "./dist/geotiffany.js"
     }
   },
-  "types": "dist-module/geotiff.d.ts",
+  "imports": {
+    "#worker-create": {
+      "types": "./src/worker/create-browser.ts",
+      "browser": "./dist/worker/create-browser.js",
+      "default": "./dist/worker/create-node.js"
+    },
+    "#lerc-loader": {
+      "types": "./src/compression/lerc-node.ts",
+      "browser": "./dist/compression/lerc-browser.js",
+      "default": "./dist/compression/lerc-node.js"
+    }
+  },
   "files": [
-    "src",
-    "dist-module",
-    "dist-node",
-    "dist-browser"
+    "dist",
+    "LICENSE",
+    "README.md"
   ],
   "engines": {
-    "node": ">=10.19"
+    "node": ">=24"
   },
   "dependencies": {
-    "@petamoriken/float16": "^3.9.3",
     "lerc": "^4.3.0",
-    "pako": "^2.0.4",
-    "parse-headers": "^2.0.2",
-    "quick-lru": "^6.1.1",
-    "web-worker": "^1.5.0",
-    "xml-utils": "^1.10.2",
+    "quick-lru": "^7.3.0",
     "zstddec": "^0.2.0"
   },
   "devDependencies": {
-    "@babel/core": "^7.8.7",
-    "@babel/plugin-transform-runtime": "^7.16.10",
-    "@babel/preset-env": "^7.10.2",
-    "@babel/register": "^7.8.6",
-    "@rollup/plugin-babel": "^5.3.0",
-    "@rollup/plugin-commonjs": "^21.0.1",
-    "@rollup/plugin-node-resolve": "^13.1.3",
+    "@biomejs/biome": "^2.6.11",
     "@types/node": "^25.2.0",
-    "@types/pako": "^2.0.4",
-    "chai": "^4.2.0",
-    "chai-as-promised": "^8.0.1",
-    "chokidar-cli": "^3.0.0",
-    "detect-node": "^2.0.4",
-    "eslint": "^7.32.0",
-    "eslint-config-airbnb-base": "^14.2.1",
-    "eslint-plugin-import": "^2.24.2",
-    "express": "^4.17.1",
-    "finalhandler": "^1.1.2",
-    "fs-extra": "^7.0.1",
-    "jshint-stylish": "^2.2.1",
-    "mocha": "^7.1.0",
-    "node-abort-controller": "^1.1.0",
-    "npm-run-all": "^4.1.5",
-    "rimraf": "^3.0.2",
-    "rollup": "^2.63.0",
-    "rollup-plugin-terser": "^7.0.2",
-    "send-ranges": "^4.0.0",
-    "serve": "^13.0.2",
-    "serve-static": "^1.14.1",
-    "shx": "^0.3.3",
-    "typedoc": "^0.28.16",
-    "typedoc-theme-fresh": "^0.2.3",
-    "typescript": "^5.9.3"
+    "tsdown": "^0.23.10",
+    "typescript": "7.1.1-rc",
+    "vitest": "^5.1.2"
   },
   "scripts": {
-    "prebuild": "npm run build:clean",
-    "build": "npm run build:module && run-p build:browser build:node",
-    "build:clean": "shx rm -rf dist-node/ dist-browser/ dist-module/",
-    "build:module": "tsc && node scripts/prepare-lerc.js && rollup -c rollup.worker.config.js",
-    "build:browser": "rollup -c rollup.config.js",
-    "build:node": "tsc --project tsconfig.build.json && shx cp scripts/dist-node-package.json dist-node/package.json",
-    "build:types": "tsc --outdir dist-module/",
-    "watch:module": "chokidar \"src/*.js\" -c \"npm run build:module\"",
-    "watch:browser": "chokidar \"dist-module/*.js\" -c \"npm run build:browser\"",
-    "predev": "npm run build",
-    "dev": "run-p watch:module watch:browser dev:serve",
-    "dev:serve": "serve --listen 8090",
-    "docs": "rm -rf docs/; typedoc",
-    "prelint": "npm run build:module",
-    "lint": "eslint src test .eslintrc.cjs",
-    "lint:fix": "npm run lint -- --fix",
-    "prepare": "npm run build",
-    "pretest": "npm run lint && tsc --noEmit",
-    "test": "mocha --full-trace test/*.spec.js"
+    "build": "tsdown",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome check .",
+    "lint:fix": "biome check --write .",
+    "test": "vitest run --project node",
+    "test:watch": "vitest --project node",
+    "test:browser": "vitest run --project browser",
+    "test:all": "vitest run",
+    "check": "pnpm run lint && pnpm run typecheck && pnpm run build && pnpm run test"
   },
-  "author": "Fabian Schindler",
-  "browser": {
-    "./dist-module/compression/lerc-node.cjs": "./dist-module/compression/lerc-browser.js",
-    "./dist-module/worker/create-node.cjs": "./dist-module/worker/create.js",
-    "fs": false,
-    "http": false,
-    "https": false,
-    "url": false
-  },
-  "sideEffects": false,
+  "author": "Danylo Shamaiev",
   "contributors": [
     {
       "name": "Fabian Schindler",

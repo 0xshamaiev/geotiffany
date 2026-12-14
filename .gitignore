@@ -1,8 +1,7 @@
 node_modules
 .cache
 dist
-dist-node
-dist-browser
-dist-module
 docs
+coverage
 .DS_Store
+.idea
