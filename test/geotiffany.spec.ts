@@ -784,6 +784,28 @@ describe('RGB-tests for grayscale images', () => {
   });
 });
 
+describe('RGB-tests for CIELab images', () => {
+  it('should scale 8-bit L* from 0-255 to 0-100', async () => {
+    const lab = new Uint8Array([0, 0, 0, 64, 0, 0, 128, 0, 0, 192, 0, 0, 255, 0, 0]);
+    const buffer = writeArrayBuffer(lab, {
+      width: 5,
+      height: 1,
+      SamplesPerPixel: 3,
+      PhotometricInterpretation: 8,
+    });
+    const tiff = await fromArrayBuffer(buffer);
+    const image = await tiff.getImage();
+    const [red, green, blue] = (await image.readRGB({ interleave: false })) as Uint8Array[];
+
+    const expected = [0, 60, 119, 185, 255];
+    for (const channel of [red, green, blue]) {
+      Array.from(channel).forEach((value, i) => {
+        expect(Math.abs(value - expected[i])).toBeLessThanOrEqual(1);
+      });
+    }
+  });
+});
+
 describe('Abort signal', () => {
   const source = 'multi-channel.ome.tif';
 

@@ -80,7 +80,7 @@ export function fromCIELab(cieLabRaster: TypedArrayWithDimensions): Uint8Array {
   const rgbRaster = new Uint8Array(width * height * 3);
 
   for (let i = 0, j = 0; i < cieLabRaster.length; i += 3, j += 3) {
-    const L = Number(cieLabRaster[i + 0]);
+    const L = (Number(cieLabRaster[i + 0]) * 100) / 255;
     const a_ = (Number(cieLabRaster[i + 1]) << 24) >> 24; // conversion from uint8 to int8
     const b_ = (Number(cieLabRaster[i + 2]) << 24) >> 24; // same
 
