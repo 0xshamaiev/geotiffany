@@ -642,4 +642,61 @@ describe('ImageFileDirectory', () => {
       expect(ifd.nextIFDByteOffset).toBe(0n);
     });
   });
+
+  describe('ASCII string decoding', () => {
+    it('strips the trailing NUL byte from inline and out-of-line ASCII tags', async () => {
+      // Classic LE TIFF IFD at offset 0 with 4 entries:
+      // 1) Tag 42113 (GDAL_NODATA): inline "0\0" (2 bytes)
+      // 2) Tag 305 (Software): out-of-line "geotiffany\0" (11 bytes)
+      // 3) Tag 270 (ImageDescription): out-of-line "no-nul" (6 bytes, no trailing NUL)
+      // 4) Tag 34737 (GeoAsciiParams): out-of-line "Foo\0Bar\0" (8 bytes, internal NUL preserved)
+      const buf = new ArrayBuffer(256);
+      const dv = new DataView(buf);
+      const bytes = new Uint8Array(buf);
+      const enc = new TextEncoder();
+
+      dv.setUint16(0, 4, true); // 4 entries
+
+      // Entry 0: inline "0\0" (tag 42113)
+      dv.setUint16(2, 42113, true);
+      dv.setUint16(4, fieldTypes.ASCII, true);
+      dv.setUint32(6, 2, true);
+      bytes[10] = 0x30; // '0'
+      bytes[11] = 0x00;
+
+      // Entry 1: out-of-line "geotiffany\0" at offset 64 (tag 305)
+      const software = enc.encode('geotiffany\0');
+      bytes.set(software, 64);
+      dv.setUint16(14, 305, true);
+      dv.setUint16(16, fieldTypes.ASCII, true);
+      dv.setUint32(18, software.length, true);
+      dv.setUint32(22, 64, true);
+
+      // Entry 2: out-of-line "no-nul" at offset 96 (tag 270)
+      const desc = enc.encode('no-nul');
+      bytes.set(desc, 96);
+      dv.setUint16(26, 270, true);
+      dv.setUint16(28, fieldTypes.ASCII, true);
+      dv.setUint32(30, desc.length, true);
+      dv.setUint32(34, 96, true);
+
+      // Entry 3: out-of-line "Foo\0Bar\0" at offset 128 (tag 34737)
+      const multi = enc.encode('Foo\0Bar\0');
+      bytes.set(multi, 128);
+      dv.setUint16(38, 34737, true);
+      dv.setUint16(40, fieldTypes.ASCII, true);
+      dv.setUint32(42, multi.length, true);
+      dv.setUint32(46, 128, true);
+
+      dv.setUint32(50, 0, true); // nextIFDOffset = 0
+
+      const parser = new ImageFileDirectoryParser(new MockBufferSource(buf), true, false);
+      const ifd = await parser.parseFileDirectoryAt(0);
+
+      expect(ifd.getValue('GDAL_NODATA')).toBe('0');
+      expect(await ifd.loadValue('Software')).toBe('geotiffany');
+      expect(await ifd.loadValue('ImageDescription')).toBe('no-nul');
+      expect(ifd.getValue('GeoAsciiParams')).toBe('Foo\0Bar');
+    });
+  });
 });

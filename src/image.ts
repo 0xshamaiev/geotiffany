@@ -1436,7 +1436,11 @@ export class GeoTIFFImage {
     if (!str) {
       return null;
     }
-    return Number(str.substring(0, str.length - 1));
+    const clean = str.endsWith('\u0000') ? str.slice(0, -1) : str;
+    if (!clean) {
+      return null;
+    }
+    return Number(clean);
   }
 
   getOrigin(): [number, number, number] {

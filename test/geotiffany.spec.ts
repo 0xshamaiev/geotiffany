@@ -1316,7 +1316,7 @@ describe('writeTests', () => {
     const { fileDirectory } = image;
     expect(normalize(fileDirectory.getValue('BitsPerSample'))).toBe(normalize([8]));
     expect(fileDirectory.getValue('Compression')).toBe(1);
-    expect(fileDirectory.getValue('GeoAsciiParams')).toBe('WGS 84\u0000');
+    expect(fileDirectory.getValue('GeoAsciiParams')).toBe('WGS 84');
     expect(fileDirectory.getValue('ImageLength')).toBe(3);
     expect(fileDirectory.getValue('ImageWidth')).toBe(3);
     expect(normalize(fileDirectory.getValue('ModelPixelScale'))).toBe(
@@ -1419,7 +1419,7 @@ describe('writeTests', () => {
     expect(JSON.stringify(newValues.slice(0, -1))).toBe(
       JSON.stringify(originalValues.slice(0, -1)),
     );
-    expect(image.fileDirectory.getValue('GDAL_NODATA')).toBe('0\u0000');
+    expect(image.fileDirectory.getValue('GDAL_NODATA')).toBe('0');
   });
 
   it('should write and read back GeoAsciiParams/GeoDoubleParams keys', async () => {

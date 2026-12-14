@@ -20,6 +20,11 @@ type FieldReadResult = TypedArray | string | number | bigint;
 
 const utf8Decoder = new TextDecoder('utf-8');
 
+function decodeAsciiBytes(bytes: Uint8Array): string {
+  const end = bytes.length > 0 && bytes[bytes.length - 1] === 0 ? bytes.length - 1 : bytes.length;
+  return utf8Decoder.decode(bytes.subarray(0, end));
+}
+
 function getArrayForSamples(fieldType: FieldType, count: number): TypedArray {
   switch (fieldType) {
     case fieldTypes.BYTE:
@@ -121,7 +126,7 @@ function getValuesLocal(
   isArray = false,
 ): FieldReadResult {
   if (fieldType === fieldTypes.ASCII && outValues === null) {
-    return utf8Decoder.decode(new Uint8Array(dv.buffer, dv.byteOffset + localOffset, count));
+    return decodeAsciiBytes(new Uint8Array(dv.buffer, dv.byteOffset + localOffset, count));
   }
 
   const isRational = fieldType === fieldTypes.RATIONAL || fieldType === fieldTypes.SRATIONAL;
@@ -228,7 +233,7 @@ function getValuesLocal(
   }
 
   if (fieldType === fieldTypes.ASCII) {
-    return utf8Decoder.decode(values as Uint8Array);
+    return decodeAsciiBytes(values as Uint8Array);
   }
 
   if (count === 1 && !isArray && !isRational) {
