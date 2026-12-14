@@ -43,13 +43,19 @@ class RemoteSource extends BaseSource {
     return Promise.all(slices.map(async (slice) => (await this.fetchSlice(slice, signal)).data));
   }
 
+  private formatRange({ offset, length }: Slice): string {
+    let end = offset + BigInt(length) - 1n;
+    if (this._fileSize !== null && offset < this._fileSize && end >= this._fileSize) {
+      end = this._fileSize - 1n;
+    }
+    return `${offset}-${end}`;
+  }
+
   async fetchSlices(slices: readonly Slice[], signal?: AbortSignal): Promise<SliceWithData[]> {
     const response = await this.client.request({
       headers: {
         ...this.headers,
-        Range: `bytes=${slices
-          .map(({ offset, length }) => `${offset}-${offset + BigInt(length) - 1n}`)
-          .join(',')}`,
+        Range: `bytes=${slices.map((slice) => this.formatRange(slice)).join(',')}`,
       },
       signal,
     });
@@ -62,17 +68,23 @@ class RemoteSource extends BaseSource {
       const { type, params } = parseContentType(response.getHeader('content-type'));
       if (type === 'multipart/byteranges') {
         const byteRanges = parseByteRanges(await response.getData(), params.boundary);
-        this._fileSize = byteRanges[0]?.fileSize ?? null;
+        if (byteRanges[0]?.fileSize !== undefined && byteRanges[0].fileSize !== null) {
+          this._fileSize = byteRanges[0].fileSize;
+        }
         return byteRanges;
       }
 
       const data = await response.getData();
       const { start, end, total } = parseContentRange(response.getHeader('content-range'));
-      this._fileSize = total;
+      if (total !== null) {
+        this._fileSize = total;
+      }
 
       const resolvedStart = start ?? slices[0]?.offset ?? 0n;
       const resolvedLength =
-        start !== null && end !== null ? safeNumber(end + 1n - start) : data.byteLength;
+        start !== null && end !== null
+          ? Math.min(safeNumber(end + 1n - start), data.byteLength)
+          : data.byteLength;
 
       const first: SliceWithData[] = [
         {
@@ -106,11 +118,11 @@ class RemoteSource extends BaseSource {
   }
 
   override async fetchSlice(slice: Slice, signal?: AbortSignal): Promise<SliceWithData> {
-    const { offset, length } = slice;
+    const { offset } = slice;
     const response = await this.client.request({
       headers: {
         ...this.headers,
-        Range: `bytes=${offset}-${offset + BigInt(length) - 1n}`,
+        Range: `bytes=${this.formatRange(slice)}`,
       },
       signal,
     });
@@ -121,12 +133,19 @@ class RemoteSource extends BaseSource {
 
     if (response.status === 206) {
       const data = await response.getData();
-      const { total } = parseContentRange(response.getHeader('content-range'));
-      this._fileSize = total;
+      const { start, end, total } = parseContentRange(response.getHeader('content-range'));
+      if (total !== null) {
+        this._fileSize = total;
+      }
+      const resolvedStart = start ?? offset;
+      const resolvedLength =
+        start !== null && end !== null
+          ? Math.min(safeNumber(end + 1n - start), data.byteLength)
+          : data.byteLength;
       return {
         data,
-        offset,
-        length,
+        offset: resolvedStart,
+        length: resolvedLength,
       };
     }
 
