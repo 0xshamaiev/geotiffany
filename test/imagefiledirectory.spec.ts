@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import { AbortError, safeNumber } from '../src/binary/utils.js';
 import { type FieldType, fieldTypes, registerTag } from '../src/globals.js';
-import { ImageFileDirectory, ImageFileDirectoryParser } from '../src/imagefiledirectory.js';
+import { ImageFileDirectory, ImageFileDirectoryParser } from '../src/ifd/index.js';
 import { BaseSource } from '../src/source/basesource.js';
 import type { Slice } from '../src/types.js';
-import { AbortError, safeNumber } from '../src/utils.js';
 
 let testTagCounter = 60000;
 

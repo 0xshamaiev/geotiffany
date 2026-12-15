@@ -4,8 +4,13 @@ import { LercAddCompression, LercParameters } from '../globals.js';
 import BaseDecoder from './basedecoder.js';
 import { inflate } from './deflate.js';
 
+/** Shared Zstandard decoder instance used for LERC + Zstd outer compression. */
 export const zstd = new ZSTDDecoder();
 
+/**
+ * Decoder for Esri LERC compression (`Compression = 34887`), supporting optional
+ * outer Deflate or Zstandard compression configured in `LercParameters`.
+ */
 export default class LercDecoder extends BaseDecoder {
   override async decodeBlock(buffer: ArrayBuffer): Promise<ArrayBuffer> {
     const addCompression = this.parameters.LercParameters?.[LercParameters.AddCompression];

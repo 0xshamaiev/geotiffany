@@ -1,3 +1,6 @@
+/**
+ * Logger interface accepted by {@link setLogger}. Compatible with `console`.
+ */
 export interface Logger {
   log(...args: unknown[]): void;
   debug(...args: unknown[]): void;
@@ -8,46 +11,60 @@ export interface Logger {
   timeEnd(...args: unknown[]): void;
 }
 
-class DummyLogger implements Logger {
-  log(..._args: unknown[]): void {}
-  debug(..._args: unknown[]): void {}
-  info(..._args: unknown[]): void {}
-  warn(..._args: unknown[]): void {}
-  error(..._args: unknown[]): void {}
-  time(..._args: unknown[]): void {}
-  timeEnd(..._args: unknown[]): void {}
+const noop = (): void => {};
+
+const silentLogger: Logger = {
+  log: noop,
+  debug: noop,
+  info: noop,
+  warn: noop,
+  error: noop,
+  time: noop,
+  timeEnd: noop,
+};
+
+let activeLogger: Logger = silentLogger;
+
+/**
+ * Configures the library-wide logger instance. Pass no arguments to restore silent logging.
+ *
+ * @param logger - Custom logger implementation (for example `console`).
+ */
+export function setLogger(logger: Logger = silentLogger): void {
+  activeLogger = logger;
 }
 
-let LOGGER: Logger = new DummyLogger();
-
-export function setLogger(logger: Logger = new DummyLogger()): void {
-  LOGGER = logger;
-}
-
+/** Emits a debug message to the active logger. */
 export function debug(...args: unknown[]): void {
-  LOGGER.debug(...args);
+  activeLogger.debug(...args);
 }
 
+/** Emits a log message to the active logger. */
 export function log(...args: unknown[]): void {
-  LOGGER.log(...args);
+  activeLogger.log(...args);
 }
 
+/** Emits an informational message to the active logger. */
 export function info(...args: unknown[]): void {
-  LOGGER.info(...args);
+  activeLogger.info(...args);
 }
 
+/** Emits a warning message to the active logger. */
 export function warn(...args: unknown[]): void {
-  LOGGER.warn(...args);
+  activeLogger.warn(...args);
 }
 
+/** Emits an error message to the active logger. */
 export function error(...args: unknown[]): void {
-  LOGGER.error(...args);
+  activeLogger.error(...args);
 }
 
+/** Starts a named timer on the active logger. */
 export function time(...args: unknown[]): void {
-  LOGGER.time(...args);
+  activeLogger.time(...args);
 }
 
+/** Ends a named timer on the active logger. */
 export function timeEnd(...args: unknown[]): void {
-  LOGGER.timeEnd(...args);
+  activeLogger.timeEnd(...args);
 }

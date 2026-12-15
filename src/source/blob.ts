@@ -1,5 +1,5 @@
+import { AbortError, safeNumber } from '../binary/utils.js';
 import type { Slice, SliceWithData } from '../types.js';
-import { AbortError, safeNumber } from '../utils.js';
 import { BaseSource } from './basesource.js';
 
 class BlobSource extends BaseSource {
@@ -31,8 +31,16 @@ class BlobSource extends BaseSource {
   }
 }
 
-export function makeFileReaderSource(file: Blob): BaseSource {
+/**
+ * Creates a {@link BaseSource} reading byte ranges from a `Blob` or `File`.
+ *
+ * @param file - `Blob` or `File` instance to read from.
+ */
+export function makeBlobSource(file: Blob): BaseSource {
   return new BlobSource(file);
 }
 
-export const makeBlobSource = makeFileReaderSource;
+/**
+ * Alias for {@link makeBlobSource}, retained for API compatibility with `geotiff.js`.
+ */
+export const makeFileReaderSource = makeBlobSource;

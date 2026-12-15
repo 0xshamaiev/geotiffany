@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
-
+import { AbortError } from '../src/binary/utils.js';
 import WebImageDecoder from '../src/compression/webimage.js';
 import {
   fromArrayBuffer,
@@ -13,7 +13,6 @@ import {
   setWorkerFactory,
   writeArrayBuffer,
 } from '../src/geotiffany.js';
-import { AbortError } from '../src/utils.js';
 import {
   buildWebPTiff,
   WEBP_2X2_LOSSLESS,

@@ -1,6 +1,6 @@
 import { close, open, read } from 'node:fs';
+import { AbortError } from '../binary/utils.js';
 import type { Slice, SliceWithData } from '../types.js';
-import { AbortError } from '../utils.js';
 import { BaseSource } from './basesource.js';
 
 interface OpenFdState {
@@ -83,6 +83,12 @@ class FileSource extends BaseSource {
   }
 }
 
+/**
+ * Creates a Node.js filesystem {@link BaseSource} with 64-bit `bigint` positional reads
+ * and automatic file-descriptor cleanup via `FinalizationRegistry` and `close()`.
+ *
+ * @param path - Local filesystem path to the TIFF or BigTIFF file.
+ */
 export function makeFileSource(path: string): BaseSource {
   return new FileSource(path);
 }

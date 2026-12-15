@@ -1,6 +1,9 @@
 import type { BaseDecoderParameters } from '../compression/basedecoder.js';
 import { getDecoder } from '../compression/index.js';
 
+/**
+ * Payload sent from {@link Pool} to a decoder worker thread.
+ */
 export interface DecodeRequestMessage {
   jobId?: number;
   compression: number | undefined;
@@ -9,6 +12,12 @@ export interface DecodeRequestMessage {
   [key: string]: unknown;
 }
 
+/**
+ * Shared worker message handler used by both browser Web Workers and Node.js `worker_threads`.
+ *
+ * @param message - Incoming decode job payload.
+ * @param respond - Callback posting the decoded result (or error) back to the main thread.
+ */
 export async function handleMessage(
   message: DecodeRequestMessage,
   respond: (payload: unknown, transfer?: ArrayBuffer[]) => void,
@@ -19,7 +28,6 @@ export async function handleMessage(
     const decoded = await decoder.decode(buffer);
     respond({ decoded, ...extra }, [decoded]);
   } catch (error) {
-    const messageText = error instanceof Error ? error.message : String(error);
-    respond({ error: messageText, ...extra });
+    respond({ error: error instanceof Error ? error.message : String(error), ...extra });
   }
 }

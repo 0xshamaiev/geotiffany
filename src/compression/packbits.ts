@@ -1,17 +1,20 @@
 import BaseDecoder from './basedecoder.js';
 
+/**
+ * Decoder for TIFF PackBits run-length encoding (`Compression = 32773`).
+ */
 export default class PackbitsDecoder extends BaseDecoder {
   override decodeBlock(buffer: ArrayBuffer): ArrayBuffer {
     const dataView = new DataView(buffer);
     const out: number[] = [];
 
     for (let i = 0; i < buffer.byteLength; ++i) {
-      let header = dataView.getInt8(i);
+      const header = dataView.getInt8(i);
       if (header < 0) {
-        const next = dataView.getUint8(i + 1);
-        header = -header;
-        for (let j = 0; j <= header; ++j) {
-          out.push(next);
+        const repeatByte = dataView.getUint8(i + 1);
+        const count = -header;
+        for (let j = 0; j <= count; ++j) {
+          out.push(repeatByte);
         }
         i += 1;
       } else {

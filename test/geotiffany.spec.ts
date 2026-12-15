@@ -3,8 +3,9 @@ import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import DataSlice from '../src/dataslice.js';
-import DataView64 from '../src/dataview64.js';
+import DataSlice from '../src/binary/dataslice.js';
+import DataView64 from '../src/binary/dataview64.js';
+import { AbortError } from '../src/binary/utils.js';
 import {
   BaseSource,
   BlockedSource,
@@ -26,7 +27,7 @@ import {
   type TypedArrayWithDimensions,
   writeArrayBuffer,
 } from '../src/geotiffany.js';
-import { AbortError, chunk, range, toArray, toArrayRecursively } from '../src/utils.js';
+import { chunk, range, toArray, toArrayRecursively } from './helpers/array-utils.js';
 import { type StaticRangeServer, startStaticRangeServer } from './helpers/server.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));

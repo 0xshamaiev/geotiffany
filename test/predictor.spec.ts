@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { GeoTIFFImage, ImageFileDirectory, makeBufferSource } from '../src/geotiffany.js';
-import { applyPredictor } from '../src/predictor.js';
+import { applyPredictor } from '../src/image/predictor.js';
 
 describe('applyPredictor', () => {
   it('throws on unsupported predictor values', () => {

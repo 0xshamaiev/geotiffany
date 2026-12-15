@@ -1,5 +1,8 @@
 import type { TypedArray } from './types.js';
 
+/**
+ * TIFF and BigTIFF field type numeric identifiers.
+ */
 export const fieldTypes = {
   BYTE: 0x0001,
   ASCII: 0x0002,
@@ -13,18 +16,25 @@ export const fieldTypes = {
   SRATIONAL: 0x000a,
   FLOAT: 0x000b,
   DOUBLE: 0x000c,
-  // IFD offset, suggested by https://owl.phy.queensu.ca/~phil/exiftool/standards.html
+  /** Sub-IFD offset type (TIFF PageMaker Technical Note 1). */
   IFD: 0x000d,
-  // introduced by BigTIFF
+  /** Unsigned 64-bit integer introduced by BigTIFF. */
   LONG8: 0x0010,
+  /** Signed 64-bit integer introduced by BigTIFF. */
   SLONG8: 0x0011,
+  /** 64-bit Sub-IFD offset introduced by BigTIFF. */
   IFD8: 0x0012,
 } as const;
 
+/** Symbolic name of a TIFF field type. */
 export type FieldTypeName = keyof typeof fieldTypes;
 
+/** Numeric code of a TIFF field type. */
 export type FieldType = (typeof fieldTypes)[FieldTypeName];
 
+/**
+ * Byte size of a single element for each TIFF field type.
+ */
 export const fieldTypeSizes = {
   [fieldTypes.BYTE]: 1,
   [fieldTypes.ASCII]: 1,
@@ -44,10 +54,15 @@ export const fieldTypeSizes = {
   [fieldTypes.IFD8]: 8,
 } as const satisfies Record<FieldType, number>;
 
+/** Valid element byte widths in TIFF IFD fields. */
 export type FieldTypeSize = (typeof fieldTypeSizes)[FieldType];
 
 /**
- * Get the byte size for a given field type.
+ * Returns the byte size of one value for the given TIFF field type.
+ *
+ * @param fieldType - Numeric TIFF field type code.
+ * @returns Element size in bytes.
+ * @throws {@link RangeError} If `fieldType` is not a recognized TIFF field type.
  */
 export function getFieldTypeSize(fieldType: FieldType | number): number {
   const size = fieldTypeSizes[fieldType as FieldType];
@@ -57,6 +72,9 @@ export function getFieldTypeSize(fieldType: FieldType | number): number {
   return size;
 }
 
+/**
+ * Raw descriptor entry inside {@link tagDictionary}.
+ */
 export interface TagDictionaryEntry {
   readonly tag: number;
   readonly name?: string;
@@ -65,15 +83,27 @@ export interface TagDictionaryEntry {
   readonly eager?: boolean;
 }
 
+/**
+ * Normalized runtime tag definition stored in {@link tagDefinitions}.
+ */
 export interface TagDefinition {
+  /** Numeric TIFF tag identifier. */
   tag: number;
+  /** Human-readable tag name. */
   name: string;
+  /** Expected TIFF field type code, if fixed. */
   type: FieldType | number | undefined;
+  /** Whether single-element values should still be returned as arrays. */
   isArray: boolean;
+  /** Whether the IFD parser should eagerly fetch out-of-line tag values. */
   eager: boolean;
 }
 
+/**
+ * Built-in TIFF, EXIF, GDAL, and GeoTIFF tag dictionary.
+ */
 export const tagDictionary = {
+  // Baseline & extension TIFF tags
   NewSubfileType: { tag: 254, type: fieldTypes.LONG, eager: true },
   SubfileType: { tag: 255, type: fieldTypes.SHORT, eager: true },
   ImageWidth: { tag: 256, type: fieldTypes.SHORT, eager: true },
@@ -160,6 +190,8 @@ export const tagDictionary = {
   SubIFDs: { tag: 330, isArray: true },
   XClipPathUnits: { tag: 344 },
   YClipPathUnits: { tag: 345 },
+
+  // EXIF & private metadata tags
   ApertureValue: { tag: 37378 },
   ColorSpace: { tag: 40961 },
   DateTimeDigitized: { tag: 36868 },
@@ -180,9 +212,11 @@ export const tagDictionary = {
   CZ_LSMINFO: { tag: 34412 },
   ICCProfile: { tag: 34675, name: 'ICC Profile' },
   XMP: { tag: 700 },
+  Photoshop: { tag: 34377 },
+
+  // GDAL, GeoTIFF, LERC & RPC tags
   GDAL_METADATA: { tag: 42112 },
   GDAL_NODATA: { tag: 42113, type: fieldTypes.ASCII, eager: true },
-  Photoshop: { tag: 34377 },
   ModelPixelScale: { tag: 33550, type: fieldTypes.DOUBLE, isArray: true, eager: true },
   ModelTiepoint: { tag: 33922, type: fieldTypes.DOUBLE, isArray: true, eager: true },
   ModelTransformation: { tag: 34264, type: fieldTypes.DOUBLE, isArray: true, eager: true },
@@ -193,25 +227,34 @@ export const tagDictionary = {
   RPCCoefficientTag: { tag: 50844, type: fieldTypes.DOUBLE, isArray: true },
 } as const;
 
+/** Known TIFF tag name from {@link tagDictionary}. */
 export type TagName = keyof typeof tagDictionary;
+
+/** Numeric code of any tag in {@link tagDictionary}. */
 export type Tag = (typeof tagDictionary)[TagName]['tag'];
 
+/** Subset of {@link TagName} entries eagerly loaded during IFD parsing. */
 export type EagerTagName = {
   [K in TagName]: (typeof tagDictionary)[K] extends { eager: true } ? K : never;
 }[TagName];
 
+/** Subset of {@link Tag} codes eagerly loaded during IFD parsing. */
 export type EagerTag = {
   [K in TagName]: (typeof tagDictionary)[K] extends { eager: true }
     ? (typeof tagDictionary)[K]['tag']
     : never;
 }[TagName];
 
+/** Union of declared {@link FieldType} codes in {@link tagDictionary}. */
 export type TagType = Extract<(typeof tagDictionary)[TagName], { type: FieldType }>['type'];
 
+/** Primitive TypeScript type for a TIFF field code (`ASCII` maps to `string`, others to `number`). */
 export type GeoTiffPrimitive<T extends number> = T extends 2 ? string : number;
 
+/** Entry type for a specific tag name in {@link tagDictionary}. */
 export type TagDef<T extends TagName> = (typeof tagDictionary)[T];
 
+/** Mapping from numeric TIFF field type code to its decoded scalar TypeScript value. */
 export interface FieldTypeMap {
   1: number;
   2: string;
@@ -231,6 +274,7 @@ export interface FieldTypeMap {
   18: bigint;
 }
 
+/** Resolved JavaScript value type returned when reading tag `T`. */
 export type TagValue<T extends TagName> =
   TagDef<T> extends { isArray: true }
     ? TagDef<T> extends { type: typeof fieldTypes.DOUBLE }
@@ -247,17 +291,23 @@ export type TagValue<T extends TagName> =
       : unknown;
 
 /**
- * Maps tag names to their numeric values.
+ * Mutable registry mapping tag names to their numeric tag codes.
  */
 export const tags: Record<string, number> = {};
 
 /**
- * Maps tag numbers to their definitions.
+ * Mutable registry mapping numeric tag codes to their {@link TagDefinition}.
  */
 export const tagDefinitions: Record<number, TagDefinition> = {};
 
 /**
- * Registers a new field tag.
+ * Registers a custom or override TIFF tag definition in the global tag registry.
+ *
+ * @param tag - Numeric TIFF tag code.
+ * @param name - Human-readable tag name.
+ * @param type - Optional TIFF field type name or numeric code.
+ * @param isArray - When `true`, single-element tags are still returned as array values.
+ * @param eager - When `true`, out-of-line values are fetched immediately during IFD parsing.
  */
 export function registerTag(
   tag: number,
@@ -281,17 +331,29 @@ for (const [key, value] of Object.entries(tagDictionary)) {
   registerTag(entry.tag, entry.name ?? key, entry.type, entry.isArray, entry.eager);
 }
 
+/**
+ * Resolves either a numeric tag code or a registered tag name to its numeric tag code.
+ *
+ * @param tagIdentifier - Tag code or registered tag name.
+ * @returns Numeric TIFF tag identifier (or `undefined` if an unknown string name was given).
+ */
 export function resolveTag(tagIdentifier: number | string): number {
-  if (typeof tagIdentifier === 'number') {
-    return tagIdentifier;
-  }
-  return tags[tagIdentifier];
+  return typeof tagIdentifier === 'number' ? tagIdentifier : tags[tagIdentifier];
 }
 
+/**
+ * Looks up a registered {@link TagDefinition} by numeric code or name.
+ *
+ * @param tagIdentifier - Tag code or registered tag name.
+ * @returns The matching {@link TagDefinition}, or `undefined` if unregistered.
+ */
 export function getTag(tagIdentifier: number | string): TagDefinition | undefined {
   return tagDefinitions[resolveTag(tagIdentifier)];
 }
 
+/**
+ * Default TIFF field types used by the writer when encoding tags and GeoKeys.
+ */
 export const fieldTagTypes: Record<number, FieldTypeName> = {
   256: 'SHORT',
   257: 'SHORT',
@@ -354,6 +416,9 @@ export const fieldTagTypes: Record<number, FieldTypeName> = {
   50844: 'DOUBLE',
 };
 
+/**
+ * Standard TIFF `PhotometricInterpretation` tag values (Tag 262).
+ */
 export const photometricInterpretations = {
   WhiteIsZero: 0,
   BlackIsZero: 1,
@@ -362,28 +427,39 @@ export const photometricInterpretations = {
   TransparencyMask: 4,
   CMYK: 5,
   YCbCr: 6,
-
   CIELab: 8,
   ICCLab: 9,
 } as const;
 
+/**
+ * Standard TIFF `ExtraSamples` tag values (Tag 338).
+ */
 export const ExtraSamplesValues = {
   Unspecified: 0,
   Assocalpha: 1,
   Unassalpha: 2,
 } as const;
 
+/**
+ * Indices into the `LercParameters` tag (Tag 50674).
+ */
 export const LercParameters = {
   Version: 0,
   AddCompression: 1,
 } as const;
 
+/**
+ * Outer compression codes stored in `LercParameters[LercParameters.AddCompression]`.
+ */
 export const LercAddCompression = {
   None: 0,
   Deflate: 1,
   Zstandard: 2,
 } as const;
 
+/**
+ * Mapping from numeric GeoTIFF GeoKey identifiers to their specification names.
+ */
 export const geoKeyNames = {
   1024: 'GTModelTypeGeoKey',
   1025: 'GTRasterTypeGeoKey',
@@ -434,8 +510,12 @@ export const geoKeyNames = {
   4099: 'VerticalUnitsGeoKey',
 } as const;
 
+/** Known GeoTIFF GeoKey name. */
 export type GeoKeyName = (typeof geoKeyNames)[keyof typeof geoKeyNames];
 
+/**
+ * Reverse lookup mapping GeoKey names to their numeric identifiers.
+ */
 export const geoKeys = {} as Record<GeoKeyName, number>;
 for (const [key, name] of Object.entries(geoKeyNames)) {
   geoKeys[name as GeoKeyName] = Number.parseInt(key, 10);

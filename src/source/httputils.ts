@@ -1,7 +1,8 @@
+import { safeNumber } from '../binary/utils.js';
 import type { SliceWithData } from '../types.js';
-import { safeNumber } from '../utils.js';
 
 const CRLFCRLF = '\r\n\r\n';
+const asciiDecoder = new TextDecoder('ascii');
 
 function parseHeaders(text: string): Record<string, string> {
   const entries: Array<[string, string]> = text
@@ -9,18 +10,24 @@ function parseHeaders(text: string): Record<string, string> {
     .filter((line) => line.includes(':'))
     .map((line) => {
       const colonIndex = line.indexOf(':');
-      const key = line.slice(0, colonIndex).trim().toLowerCase();
-      const value = line.slice(colonIndex + 1).trim();
-      return [key, value];
+      return [line.slice(0, colonIndex).trim().toLowerCase(), line.slice(colonIndex + 1).trim()];
     });
   return Object.fromEntries(entries);
 }
 
+/**
+ * Parsed HTTP `Content-Type` header media type and parameters.
+ */
 export interface ParsedContentType {
   type: string | null;
   params: Record<string, string>;
 }
 
+/**
+ * Parses an HTTP `Content-Type` header into its media type and key-value parameters.
+ *
+ * @param rawContentType - Raw header value (e.g. `multipart/byteranges; boundary=abc`).
+ */
 export function parseContentType(rawContentType: string | undefined): ParsedContentType {
   if (!rawContentType) {
     return { type: null, params: {} };
@@ -35,22 +42,25 @@ export function parseContentType(rawContentType: string | undefined): ParsedCont
   return { type: type ?? null, params: Object.fromEntries(paramsItems) };
 }
 
+/**
+ * Parsed HTTP `Content-Range` byte range (`bytes start-end/total`).
+ */
 export interface ParsedContentRange {
   start: bigint | null;
   end: bigint | null;
   total: bigint | null;
 }
 
+/**
+ * Parses an HTTP `Content-Range` header into 64-bit `bigint` offsets.
+ *
+ * @param rawContentRange - Raw header value (e.g. `bytes 0-1023/4096`).
+ */
 export function parseContentRange(rawContentRange: string | undefined): ParsedContentRange {
-  if (!rawContentRange) {
-    return { start: null, end: null, total: null };
-  }
-
-  const match = rawContentRange.match(/bytes (\d+)-(\d+)\/(\d+|\*)/);
+  const match = rawContentRange?.match(/bytes (\d+)-(\d+)\/(\d+|\*)/);
   if (!match) {
     return { start: null, end: null, total: null };
   }
-
   const [, rawStart, rawEnd, rawTotal] = match;
   return {
     start: BigInt(rawStart),
@@ -59,47 +69,52 @@ export function parseContentRange(rawContentRange: string | undefined): ParsedCo
   };
 }
 
+/**
+ * Single part decoded from a `multipart/byteranges` HTTP 206 response.
+ */
 export interface ParsedByteRange extends SliceWithData {
   headers: Record<string, string>;
   fileSize: bigint | null;
 }
 
+/**
+ * Parses a `multipart/byteranges` response body into individual {@link ParsedByteRange} slices.
+ *
+ * @param responseArrayBuffer - Complete HTTP 206 multipart response body.
+ * @param boundary - Multipart boundary token extracted from `Content-Type`.
+ * @throws {@link Error} If boundaries or `Content-Range` headers are malformed.
+ */
 export function parseByteRanges(
   responseArrayBuffer: ArrayBuffer,
   boundary: string,
 ): ParsedByteRange[] {
-  let offset = -1;
-  const decoder = new TextDecoder('ascii');
-  const out: ParsedByteRange[] = [];
-
   const startBoundary = `--${boundary}`;
   const endBoundary = `${startBoundary}--`;
+  let offset = -1;
 
   for (let i = 0; i < 10 && i + startBoundary.length <= responseArrayBuffer.byteLength; ++i) {
-    const text = decoder.decode(new Uint8Array(responseArrayBuffer, i, startBoundary.length));
+    const text = asciiDecoder.decode(new Uint8Array(responseArrayBuffer, i, startBoundary.length));
     if (text === startBoundary) {
       offset = i;
       break;
     }
   }
-
   if (offset === -1) {
     throw new Error('Could not find initial boundary');
   }
 
+  const out: ParsedByteRange[] = [];
   while (offset < responseArrayBuffer.byteLength) {
-    const text = decoder.decode(
+    const text = asciiDecoder.decode(
       new Uint8Array(
         responseArrayBuffer,
         offset,
         Math.min(startBoundary.length + 1024, responseArrayBuffer.byteLength - offset),
       ),
     );
-
     if (text.length === 0 || text.startsWith(endBoundary)) {
       break;
     }
-
     if (!text.startsWith(startBoundary)) {
       throw new Error('Part does not start with boundary');
     }

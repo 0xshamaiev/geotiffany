@@ -21,6 +21,9 @@ class FetchResponse extends BaseResponse {
   }
 }
 
+/**
+ * {@link BaseClient} implementation backed by the standard Web `fetch()` API.
+ */
 export class FetchClient extends BaseClient {
   private readonly credentials?: RequestCredentials;
 

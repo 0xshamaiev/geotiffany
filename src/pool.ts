@@ -14,6 +14,17 @@ const defaultPoolSize = typeof navigator !== 'undefined' ? navigator.hardwareCon
 
 let defaultWorkerFactory: WorkerFactory | null = null;
 
+/**
+ * Configures a global default worker factory used by `new Pool()` when no explicit
+ * `createWorker` argument is passed.
+ *
+ * @remarks
+ * Useful in strict-CSP environments that disallow `blob:` workers, with bundler-managed
+ * worker entries (`import 'geotiffany/worker'`), or when registering custom decoders.
+ * Pass `null` (or no argument) to restore the built-in default worker factory.
+ *
+ * @param factory - Custom {@link WorkerFactory}, or `null` to reset.
+ */
 export function setWorkerFactory(factory: WorkerFactory | null = null): void {
   defaultWorkerFactory = factory;
 }
@@ -30,18 +41,14 @@ class WorkerWrapper {
 
   constructor(worker: WorkerLike) {
     this.worker = worker;
-    this.worker.addEventListener('message', (e) => this._onWorkerMessage(e));
-  }
-
-  newJobId(): number {
-    return this.jobIdCounter++;
+    this.worker.addEventListener('message', (e) => this.onWorkerMessage(e));
   }
 
   getJobCount(): number {
     return this.jobs.size;
   }
 
-  private _onWorkerMessage(e: WorkerMessageEvent): void {
+  private onWorkerMessage(e: WorkerMessageEvent): void {
     const { jobId, error, ...result } = e.data as {
       jobId: number;
       error?: string;
@@ -64,7 +71,7 @@ class WorkerWrapper {
     message: Record<string, unknown>,
     transferables?: Transferable[],
   ): Promise<{ decoded: ArrayBuffer }> {
-    const jobId = this.newJobId();
+    const jobId = this.jobIdCounter++;
     return new Promise((resolve, reject) => {
       this.jobs.set(jobId, { resolve, reject });
       if (transferables) {
@@ -84,9 +91,24 @@ const finalizationRegistry = new FinalizationRegistry<WorkerLike>((worker) => {
   void worker.terminate();
 });
 
+/**
+ * Pool of background decoder workers (Web Workers in browsers, `worker_threads` in Node.js)
+ * that distributes tile/strip decompression across the least-busy worker.
+ *
+ * @remarks
+ * Supports `await using` (`Symbol.asyncDispose`) and registers workers with a
+ * `FinalizationRegistry` to avoid leaking threads if `destroy()` is omitted.
+ */
 export class Pool {
   private workerWrappers: Promise<WorkerWrapper[]> | null;
 
+  /**
+   * Creates a new decoder worker pool.
+   *
+   * @param size - Number of workers to spawn (defaults to `navigator.hardwareConcurrency || 2`).
+   * Pass `0` or `null` to decode on the main thread.
+   * @param createWorker - Optional custom {@link WorkerFactory} overriding the default factory.
+   */
   constructor(size: number | null = defaultPoolSize, createWorker?: WorkerFactory) {
     this.workerWrappers = null;
     if (size) {
@@ -112,6 +134,13 @@ export class Pool {
     }
   }
 
+  /**
+   * Binds compression and TIFF decoder parameters to a {@link DecoderWorker} handle
+   * that dispatches each block to the least-loaded worker (or main thread when `preferWorker` is `false`).
+   *
+   * @param compression - TIFF `Compression` tag identifier.
+   * @param decoderParameters - Parameters extracted from the image's IFD.
+   */
   bindParameters(
     compression: number | undefined,
     decoderParameters: BaseDecoderParameters,
@@ -135,6 +164,9 @@ export class Pool {
     };
   }
 
+  /**
+   * Terminates all workers managed by this pool.
+   */
   async destroy(): Promise<void> {
     if (this.workerWrappers) {
       const pending = this.workerWrappers;
@@ -147,6 +179,7 @@ export class Pool {
     }
   }
 
+  /** Automatically destroys the worker pool when used with `await using`. */
   async [Symbol.asyncDispose](): Promise<void> {
     await this.destroy();
   }

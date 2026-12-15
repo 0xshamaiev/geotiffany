@@ -1,14 +1,20 @@
-import type { ImageFileDirectory } from '../imagefiledirectory.js';
+import type { ImageFileDirectory } from '../ifd/directory.js';
 import type { TypedArray } from '../types.js';
 import type BaseDecoder from './basedecoder.js';
 import type { BaseDecoderParameters } from './basedecoder.js';
 
+/** Constructor signature for a concrete {@link BaseDecoder} subclass. */
 export type DecoderConstructor = new (parameters: BaseDecoderParameters) => BaseDecoder;
+
+/** Async loader returning a {@link DecoderConstructor} (typically a dynamic `import()`). */
 export type DecoderImportFn = () => Promise<DecoderConstructor>;
+
+/** Function extracting {@link BaseDecoderParameters} from an {@link ImageFileDirectory}. */
 export type DecoderParameterFn = (
   fileDirectory: ImageFileDirectory,
 ) => Promise<BaseDecoderParameters>;
 
+/** Internal decoder registry record. */
 export interface RegistryEntry {
   importFn: DecoderImportFn;
   decoderParameterFn: DecoderParameterFn;
@@ -44,6 +50,22 @@ async function defaultDecoderParameterFn(
   };
 }
 
+function getRegistryEntry(compression: number | undefined): RegistryEntry {
+  const entry = registry.get(compression);
+  if (!entry) {
+    throw new Error(`Unknown compression method identifier: ${compression}`);
+  }
+  return entry;
+}
+
+/**
+ * Registers a custom or override compression decoder for one or more TIFF `Compression` tag values.
+ *
+ * @param cases - Single `Compression` tag code (or `undefined`) or array of codes.
+ * @param importFn - Async function resolving to a {@link BaseDecoder} subclass constructor.
+ * @param decoderParameterFn - Optional function extracting extra IFD tags for the decoder.
+ * @param preferWorkerFlag - When `true`, {@link Pool} dispatches this codec to worker threads.
+ */
 export function addDecoder(
   cases: number | undefined | Array<number | undefined>,
   importFn: DecoderImportFn,
@@ -56,29 +78,36 @@ export function addDecoder(
   }
 }
 
+/**
+ * Extracts the {@link BaseDecoderParameters} required by the registered decoder for `compression`.
+ *
+ * @param compression - TIFF `Compression` tag identifier.
+ * @param fileDirectory - Image IFD to read metadata tags from.
+ * @param littleEndian - Byte order of the parent TIFF file.
+ */
 export async function getDecoderParameters(
   compression: number | undefined,
   fileDirectory: ImageFileDirectory,
   littleEndian = true,
 ): Promise<BaseDecoderParameters> {
-  const entry = registry.get(compression);
-  if (!entry) {
-    throw new Error(`Unknown compression method identifier: ${compression}`);
-  }
+  const entry = getRegistryEntry(compression);
   return {
     littleEndian,
     ...(await entry.decoderParameterFn(fileDirectory)),
   };
 }
 
+/**
+ * Lazily loads (if needed) and instantiates the registered {@link BaseDecoder} for `compression`.
+ *
+ * @param compression - TIFF `Compression` tag identifier.
+ * @param decoderParameters - Parameters extracted by {@link getDecoderParameters}.
+ */
 export async function getDecoder(
   compression: number | undefined,
   decoderParameters: BaseDecoderParameters,
 ): Promise<BaseDecoder> {
-  const entry = registry.get(compression);
-  if (!entry) {
-    throw new Error(`Unknown compression method identifier: ${compression}`);
-  }
+  const entry = getRegistryEntry(compression);
   if (entry.cachedConstructor) {
     return new entry.cachedConstructor(decoderParameters);
   }
@@ -96,12 +125,13 @@ export async function getDecoder(
   return new Decoder(decoderParameters);
 }
 
+/**
+ * Returns whether the registered decoder for `compression` benefits from off-thread worker execution.
+ *
+ * @param compression - TIFF `Compression` tag identifier.
+ */
 export function preferWorker(compression: number | undefined): boolean {
-  const entry = registry.get(compression);
-  if (!entry) {
-    throw new Error(`Unknown compression method identifier: ${compression}`);
-  }
-  return entry.preferWorker;
+  return getRegistryEntry(compression).preferWorker;
 }
 
 interface DefaultDecoderDefinition {
@@ -112,25 +142,25 @@ interface DefaultDecoderDefinition {
 }
 
 const defaultDecoderDefinitions: DefaultDecoderDefinition[] = [
-  // No compression
+  // Uncompressed (1)
   {
     cases: [undefined, 1],
     importFn: () => import('./raw.js').then((m) => m.default),
     preferWorker: false,
   },
-  // LZW
+  // LZW (5)
   {
     cases: 5,
     importFn: () => import('./lzw.js').then((m) => m.default),
   },
-  // Old-style JPEG
+  // Old-style JPEG (6)
   {
     cases: 6,
     importFn: () => {
       throw new Error('old style JPEG compression is not supported.');
     },
   },
-  // JPEG
+  // Modern JPEG (7)
   {
     cases: 7,
     importFn: () => import('./jpeg.js').then((m) => m.default),
@@ -139,26 +169,24 @@ const defaultDecoderDefinitions: DefaultDecoderDefinition[] = [
       JPEGTables: (await fileDirectory.loadValue('JPEGTables')) as Uint8Array | undefined,
     }),
   },
-  // Deflate / Adobe Deflate
+  // Deflate (8) / Adobe Deflate (32946)
   {
     cases: [8, 32946],
     importFn: () => import('./deflate.js').then((m) => m.default),
   },
-  // PackBits
+  // PackBits (32773)
   {
     cases: 32773,
     importFn: () => import('./packbits.js').then((m) => m.default),
   },
-  // LERC
+  // LERC (34887)
   {
     cases: 34887,
     importFn: () =>
-      import('./lerc.js')
-        .then(async (m) => {
-          await m.zstd.init();
-          return m;
-        })
-        .then((m) => m.default),
+      import('./lerc.js').then(async (m) => {
+        await m.zstd.init();
+        return m.default;
+      }),
     decoderParameterFn: async (fileDirectory) => ({
       ...(await defaultDecoderParameterFn(fileDirectory)),
       LercParameters: (await fileDirectory.loadValue('LercParameters')) as
@@ -166,18 +194,16 @@ const defaultDecoderDefinitions: DefaultDecoderDefinition[] = [
         | undefined,
     }),
   },
-  // zstd
+  // Zstandard (50000)
   {
     cases: 50000,
     importFn: () =>
-      import('./zstd.js')
-        .then(async (m) => {
-          await m.zstd.init();
-          return m;
-        })
-        .then((m) => m.default),
+      import('./zstd.js').then(async (m) => {
+        await m.zstd.init();
+        return m.default;
+      }),
   },
-  // WebP Images
+  // WebP / Browser WebImage (50001)
   {
     cases: 50001,
     importFn: () => import('./webimage.js').then((m) => m.default),
@@ -189,7 +215,11 @@ const defaultDecoderDefinitions: DefaultDecoderDefinition[] = [
   },
 ];
 
-for (const decoderDefinition of defaultDecoderDefinitions) {
-  const { cases, importFn, decoderParameterFn, preferWorker: preferWorkerFlag } = decoderDefinition;
+for (const {
+  cases,
+  importFn,
+  decoderParameterFn,
+  preferWorker: preferWorkerFlag,
+} of defaultDecoderDefinitions) {
   addDecoder(cases, importFn, decoderParameterFn, preferWorkerFlag);
 }

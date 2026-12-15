@@ -14,6 +14,9 @@ function getWorkerBlobUrl(): Promise<string> {
   return blobUrlPromise;
 }
 
+/**
+ * Lazily instantiates a browser ESM Web Worker from the self-contained inline worker bundle.
+ */
 export default async function create(): Promise<WorkerLike> {
   const url = await getWorkerBlobUrl();
   return new Worker(url, { type: 'module' });

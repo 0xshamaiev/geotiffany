@@ -1,8 +1,14 @@
-import type { TypedArrayWithDimensions } from './types.js';
+import type { TypedArrayWithDimensions } from '../types.js';
 
+/**
+ * Converts a single-band `WhiteIsZero` grayscale raster into interleaved 8-bit RGB.
+ *
+ * @param raster - Input grayscale raster with `width` and `height`.
+ * @param max - Maximum possible sample value (`2 ** bitsPerSample - 1`).
+ * @returns Interleaved 8-bit RGB buffer (`width * height * 3` bytes).
+ */
 export function fromWhiteIsZero(raster: TypedArrayWithDimensions, max: number): Uint8Array {
-  const { width, height } = raster;
-  const rgbRaster = new Uint8Array(width * height * 3);
+  const rgbRaster = new Uint8Array(raster.width * raster.height * 3);
   for (let i = 0, j = 0; i < raster.length; ++i, j += 3) {
     const value = 255 - Math.round((Number(raster[i]) / max) * 255);
     rgbRaster[j] = value;
@@ -12,9 +18,15 @@ export function fromWhiteIsZero(raster: TypedArrayWithDimensions, max: number): 
   return rgbRaster;
 }
 
+/**
+ * Converts a single-band `BlackIsZero` grayscale raster into interleaved 8-bit RGB.
+ *
+ * @param raster - Input grayscale raster with `width` and `height`.
+ * @param max - Maximum possible sample value (`2 ** bitsPerSample - 1`).
+ * @returns Interleaved 8-bit RGB buffer (`width * height * 3` bytes).
+ */
 export function fromBlackIsZero(raster: TypedArrayWithDimensions, max: number): Uint8Array {
-  const { width, height } = raster;
-  const rgbRaster = new Uint8Array(width * height * 3);
+  const rgbRaster = new Uint8Array(raster.width * raster.height * 3);
   for (let i = 0, j = 0; i < raster.length; ++i, j += 3) {
     const value = Math.round((Number(raster[i]) / max) * 255);
     rgbRaster[j] = value;
@@ -24,11 +36,17 @@ export function fromBlackIsZero(raster: TypedArrayWithDimensions, max: number): 
   return rgbRaster;
 }
 
+/**
+ * Converts a palette-indexed raster into interleaved 8-bit RGB using a TIFF `ColorMap`.
+ *
+ * @param raster - Input palette-index raster with `width` and `height`.
+ * @param colorMap - TIFF 16-bit `ColorMap` tag array (`[R..., G..., B...]`).
+ * @returns Interleaved 8-bit RGB buffer (`width * height * 3` bytes).
+ */
 export function fromPalette(raster: TypedArrayWithDimensions, colorMap: Uint16Array): Uint8Array {
-  const { width, height } = raster;
-  const rgbRaster = new Uint8Array(width * height * 3);
+  const rgbRaster = new Uint8Array(raster.width * raster.height * 3);
   const greenOffset = colorMap.length / 3;
-  const blueOffset = (colorMap.length / 3) * 2;
+  const blueOffset = greenOffset * 2;
   for (let i = 0, j = 0; i < raster.length; ++i, j += 3) {
     const mapIndex = Number(raster[i]);
     rgbRaster[j] = (colorMap[mapIndex] / 65536) * 256;
@@ -38,9 +56,14 @@ export function fromPalette(raster: TypedArrayWithDimensions, colorMap: Uint16Ar
   return rgbRaster;
 }
 
+/**
+ * Converts an interleaved 4-channel CMYK raster into interleaved 8-bit RGB.
+ *
+ * @param cmykRaster - Interleaved CMYK raster (`[C, M, Y, K, ...]`).
+ * @returns Interleaved 8-bit RGB buffer (`width * height * 3` bytes).
+ */
 export function fromCMYK(cmykRaster: TypedArrayWithDimensions): Uint8Array {
-  const { width, height } = cmykRaster;
-  const rgbRaster = new Uint8Array(width * height * 3);
+  const rgbRaster = new Uint8Array(cmykRaster.width * cmykRaster.height * 3);
   for (let i = 0, j = 0; i < cmykRaster.length; i += 4, j += 3) {
     const c = Number(cmykRaster[i]);
     const m = Number(cmykRaster[i + 1]);
@@ -54,9 +77,14 @@ export function fromCMYK(cmykRaster: TypedArrayWithDimensions): Uint8Array {
   return rgbRaster;
 }
 
+/**
+ * Converts an interleaved 3-channel YCbCr raster into interleaved clamped 8-bit RGB.
+ *
+ * @param yCbCrRaster - Interleaved YCbCr raster (`[Y, Cb, Cr, ...]`).
+ * @returns Interleaved `Uint8ClampedArray` RGB buffer (`width * height * 3` bytes).
+ */
 export function fromYCbCr(yCbCrRaster: TypedArrayWithDimensions): Uint8ClampedArray {
-  const { width, height } = yCbCrRaster;
-  const rgbRaster = new Uint8ClampedArray(width * height * 3);
+  const rgbRaster = new Uint8ClampedArray(yCbCrRaster.width * yCbCrRaster.height * 3);
   for (let i = 0, j = 0; i < yCbCrRaster.length; i += 3, j += 3) {
     const y = Number(yCbCrRaster[i]);
     const cb = Number(yCbCrRaster[i + 1]);
@@ -69,20 +97,28 @@ export function fromYCbCr(yCbCrRaster: TypedArrayWithDimensions): Uint8ClampedAr
   return rgbRaster;
 }
 
+// D65 reference white point for CIE L*a*b* -> XYZ -> sRGB conversion
 const Xn = 0.95047;
 const Yn = 1.0;
 const Zn = 1.08883;
 
-// from https://github.com/antimatter15/rgb-lab/blob/master/color.js
-
+/**
+ * Converts an interleaved 3-channel CIE L*a*b* raster into interleaved 8-bit sRGB.
+ *
+ * @remarks
+ * Based on the CIE Lab -> XYZ (D65) -> sRGB formulas from `antimatter15/rgb-lab`.
+ *
+ * @param cieLabRaster - Interleaved CIE L*a*b* raster (`[L*, a*, b*, ...]`).
+ * @returns Interleaved 8-bit RGB buffer (`width * height * 3` bytes).
+ */
 export function fromCIELab(cieLabRaster: TypedArrayWithDimensions): Uint8Array {
-  const { width, height } = cieLabRaster;
-  const rgbRaster = new Uint8Array(width * height * 3);
+  const rgbRaster = new Uint8Array(cieLabRaster.width * cieLabRaster.height * 3);
 
   for (let i = 0, j = 0; i < cieLabRaster.length; i += 3, j += 3) {
-    const L = (Number(cieLabRaster[i + 0]) * 100) / 255;
-    const a_ = (Number(cieLabRaster[i + 1]) << 24) >> 24; // conversion from uint8 to int8
-    const b_ = (Number(cieLabRaster[i + 2]) << 24) >> 24; // same
+    const L = (Number(cieLabRaster[i]) * 100) / 255;
+    // Sign-extend unsigned 8-bit chroma channels into signed int8
+    const a_ = (Number(cieLabRaster[i + 1]) << 24) >> 24;
+    const b_ = (Number(cieLabRaster[i + 2]) << 24) >> 24;
 
     let y = (L + 16) / 116;
     let x = a_ / 500 + y;

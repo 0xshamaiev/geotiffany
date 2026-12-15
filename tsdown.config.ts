@@ -75,6 +75,9 @@ export default defineConfig([
     deps: {
       neverBundle: [/^node:/, /^#/, 'lerc', 'quick-lru', 'zstddec', 'zstddec/stream'],
     },
+    outputOptions: {
+      comments: { jsdoc: false },
+    },
   },
   {
     entry: {
@@ -93,6 +96,7 @@ export default defineConfig([
     },
     outputOptions: {
       codeSplitting: false,
+      comments: { jsdoc: false },
     },
     plugins: [createLercBrowserPlugin()],
   },
@@ -114,6 +118,7 @@ export default defineConfig([
     },
     outputOptions: {
       codeSplitting: false,
+      comments: { jsdoc: false },
     },
     plugins: [
       createBrowserSubpathPlugin(),

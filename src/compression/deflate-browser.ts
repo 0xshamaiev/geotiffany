@@ -1,3 +1,9 @@
+/**
+ * Decompresses a zlib-wrapped Deflate stream using the native Web `DecompressionStream` API.
+ *
+ * @param input - Compressed Deflate bytes.
+ * @returns Decompressed `ArrayBuffer`.
+ */
 export async function inflate(input: BufferSource): Promise<ArrayBuffer> {
   const ds = new DecompressionStream('deflate');
   const writer = ds.writable.getWriter();
@@ -24,10 +30,9 @@ export async function inflate(input: BufferSource): Promise<ArrayBuffer> {
   }
   if (chunks.length === 1) {
     const chunk = chunks[0];
-    if (chunk.byteOffset === 0 && chunk.byteLength === chunk.buffer.byteLength) {
-      return chunk.buffer;
-    }
-    return chunk.buffer.slice(chunk.byteOffset, chunk.byteOffset + chunk.byteLength);
+    return chunk.byteOffset === 0 && chunk.byteLength === chunk.buffer.byteLength
+      ? chunk.buffer
+      : chunk.buffer.slice(chunk.byteOffset, chunk.byteOffset + chunk.byteLength);
   }
 
   const output = new Uint8Array(totalLength);

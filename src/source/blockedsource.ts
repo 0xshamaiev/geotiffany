@@ -1,6 +1,6 @@
 import QuickLRU from 'quick-lru';
+import { AbortError, safeNumber, wait } from '../binary/utils.js';
 import type { Slice, SliceWithData } from '../types.js';
-import { AbortError, safeNumber, wait } from '../utils.js';
 import { BaseSource } from './basesource.js';
 
 function minBigInt(a: bigint, b: bigint): bigint {
@@ -47,18 +47,44 @@ interface InFlightBlock {
   readonly promise: Promise<Block>;
 }
 
+/**
+ * Configuration options for {@link BlockedSource}.
+ */
 export interface BlockedSourceOptions {
+  /**
+   * Fixed block size in bytes used to align and cache reads.
+   *
+   * @defaultValue `65536`
+   */
   blockSize?: number;
+  /**
+   * Maximum number of blocks retained in the LRU cache.
+   *
+   * @defaultValue `100`
+   */
   cacheSize?: number;
 }
 
+/**
+ * Caching and request-coalescing wrapper around any {@link BaseSource}.
+ *
+ * @remarks
+ * Translates arbitrary slice requests into fixed-size aligned blocks, merges contiguous
+ * concurrent block requests into single range fetches, caches resolved blocks in an LRU cache,
+ * and reference-counts `AbortSignal` waiters so cancelling one caller does not abort a shared
+ * in-flight fetch still needed by another caller.
+ */
 export class BlockedSource extends BaseSource {
+  /** Underlying uncached data source. */
   readonly source: BaseSource;
+  /** Block size in bytes. */
   readonly blockSize: number;
-  private readonly blockSizeBig: bigint;
+  /** LRU cache mapping block index (`offset / blockSize`) to resolved blocks. */
   readonly blockCache: QuickLRU<bigint, Block>;
-  private readonly inFlightBlocks: Map<bigint, InFlightBlock>;
-  private readonly pendingBlockWaiters: Map<bigint, number>;
+
+  private readonly blockSizeBig: bigint;
+  private readonly inFlightBlocks = new Map<bigint, InFlightBlock>();
+  private readonly pendingBlockWaiters = new Map<bigint, number>();
 
   constructor(
     source: BaseSource,
@@ -69,8 +95,6 @@ export class BlockedSource extends BaseSource {
     this.blockSize = blockSize;
     this.blockSizeBig = BigInt(blockSize);
     this.blockCache = new QuickLRU<bigint, Block>({ maxSize: cacheSize });
-    this.inFlightBlocks = new Map();
-    this.pendingBlockWaiters = new Map();
   }
 
   override get fileSize(): bigint | null {
@@ -79,15 +103,15 @@ export class BlockedSource extends BaseSource {
 
   private collectBlockIds(slices: readonly Slice[]): Set<bigint> {
     const blockIds = new Set<bigint>();
-    const { fileSize } = this;
+    const { fileSize, blockSizeBig } = this;
     for (const { offset, length } of slices) {
       let top = offset + BigInt(length);
       if (fileSize !== null) {
         top = minBigInt(top, fileSize);
       }
-      const firstBlockOffset = (offset / this.blockSizeBig) * this.blockSizeBig;
-      for (let current = firstBlockOffset; current < top; current += this.blockSizeBig) {
-        blockIds.add(current / this.blockSizeBig);
+      const firstBlockOffset = (offset / blockSizeBig) * blockSizeBig;
+      for (let current = firstBlockOffset; current < top; current += blockSizeBig) {
+        blockIds.add(current / blockSizeBig);
       }
     }
     return blockIds;
@@ -116,13 +140,11 @@ export class BlockedSource extends BaseSource {
       }
     }
     this.pendingBlockWaiters.clear();
-
     if (blockIdsToFetch.size === 0) {
       return;
     }
 
-    const groups = this.groupBlocks(blockIdsToFetch);
-    for (const group of groups) {
+    for (const group of this.groupBlocks(blockIdsToFetch)) {
       const controller = new AbortController();
       const groupPromise = this.source.fetchSlice(group, controller.signal);
       // Prevent unhandled rejection when all waiters abort before settlement
@@ -140,9 +162,9 @@ export class BlockedSource extends BaseSource {
           try {
             const response = await groupPromise;
             const blockOffset = blockId * this.blockSizeBig;
-            const o = safeNumber(blockOffset - response.offset);
-            const t = Math.min(o + this.blockSize, response.data.byteLength);
-            const data = response.data.slice(o, t);
+            const start = safeNumber(blockOffset - response.offset);
+            const end = Math.min(start + this.blockSize, response.data.byteLength);
+            const data = response.data.slice(start, end);
             const block = new Block(blockOffset, data.byteLength, data);
             this.blockCache.set(blockId, block);
             return block;
@@ -154,10 +176,7 @@ export class BlockedSource extends BaseSource {
         })();
         blockPromise.catch(() => {});
 
-        this.inFlightBlocks.set(blockId, {
-          group: inFlightGroup,
-          promise: blockPromise,
-        });
+        this.inFlightBlocks.set(blockId, { group: inFlightGroup, promise: blockPromise });
       }
     }
   }
@@ -167,7 +186,7 @@ export class BlockedSource extends BaseSource {
     signal?: AbortSignal,
   ): Promise<Array<[bigint, PromiseSettledResult<Block>]>> {
     if (signal?.aborted) {
-      throw new AbortError('Request was aborted');
+      throw new AbortError('Request was aborted', signal);
     }
 
     const distinctGroups = new Set<InFlightGroup>();
@@ -209,9 +228,7 @@ export class BlockedSource extends BaseSource {
     const abortPromise = new Promise<never>((_resolve, reject) => {
       onAbort = () => {
         releaseWaiters(true);
-        const err = new AbortError('Request was aborted');
-        err.signal = signal;
-        reject(err);
+        reject(new AbortError('Request was aborted', signal));
       };
       signal.addEventListener('abort', onAbort, { once: true });
     });
@@ -228,9 +245,7 @@ export class BlockedSource extends BaseSource {
 
   override async fetch(slices: readonly Slice[], signal?: AbortSignal): Promise<ArrayBuffer[]> {
     if (signal?.aborted) {
-      const err = new AbortError('Request was aborted');
-      err.signal = signal;
-      throw err;
+      throw new AbortError('Request was aborted', signal);
     }
 
     const allBlockIds = this.collectBlockIds(slices);
@@ -257,7 +272,7 @@ export class BlockedSource extends BaseSource {
       }
 
       if (queuedByThisCall.length > 0) {
-        // Allow additional concurrent block requests to coalesce into contiguous ranges
+        // Yield briefly so concurrent callers coalesce into contiguous block groups
         await wait();
 
         if (signal?.aborted) {
@@ -271,9 +286,7 @@ export class BlockedSource extends BaseSource {
               }
             }
           }
-          const err = new AbortError('Request was aborted');
-          err.signal = signal;
-          throw err;
+          throw new AbortError('Request was aborted', signal);
         }
 
         this.flushPendingBlocks();
@@ -322,9 +335,7 @@ export class BlockedSource extends BaseSource {
     }
 
     if (signal?.aborted) {
-      const err = new AbortError('Request was aborted');
-      err.signal = signal;
-      throw err;
+      throw new AbortError('Request was aborted', signal);
     }
 
     const missingErrors: Error[] = [];
@@ -348,6 +359,12 @@ export class BlockedSource extends BaseSource {
     return this.readSliceData(slices, resolvedBlocks);
   }
 
+  /**
+   * Groups a set of block IDs into contiguous {@link BlockGroup} byte ranges.
+   *
+   * @param blockIds - Unsorted set of block indices.
+   * @returns Ordered array of contiguous block groups.
+   */
   groupBlocks(blockIds: Set<bigint>): BlockGroup[] {
     const sortedBlockIds = Array.from(blockIds).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
     if (sortedBlockIds.length === 0) {
@@ -361,23 +378,27 @@ export class BlockedSource extends BaseSource {
     for (const blockId of sortedBlockIds) {
       if (lastBlockId === null || lastBlockId + 1n === blockId) {
         current.push(blockId);
-        lastBlockId = blockId;
       } else {
         groups.push(
           new BlockGroup(current[0] * this.blockSizeBig, current.length * this.blockSize, current),
         );
         current = [blockId];
-        lastBlockId = blockId;
       }
+      lastBlockId = blockId;
     }
 
     groups.push(
       new BlockGroup(current[0] * this.blockSizeBig, current.length * this.blockSize, current),
     );
-
     return groups;
   }
 
+  /**
+   * Reassembles requested byte slices from a map of resolved fixed-size blocks.
+   *
+   * @param slices - Requested byte ranges.
+   * @param blocks - Map of block indices to resolved block payloads.
+   */
   readSliceData(slices: readonly Slice[], blocks: Map<bigint, Block>): ArrayBuffer[] {
     return slices.map((slice) => {
       let top = slice.offset + BigInt(slice.length);
@@ -396,26 +417,18 @@ export class BlockedSource extends BaseSource {
         }
         const delta = block.offset - slice.offset;
         const topDelta = block.top - top;
-        let blockInnerOffset = 0;
-        let rangeInnerOffset = 0;
-        let usedBlockLength: number;
+        const blockInnerOffset = delta < 0n ? safeNumber(-delta) : 0;
+        const rangeInnerOffset = delta > 0n ? safeNumber(delta) : 0;
+        const usedBlockLength =
+          topDelta < 0n
+            ? block.length - blockInnerOffset
+            : safeNumber(top - block.offset) - blockInnerOffset;
 
-        if (delta < 0n) {
-          blockInnerOffset = safeNumber(-delta);
-        } else if (delta > 0n) {
-          rangeInnerOffset = safeNumber(delta);
-        }
-
-        if (topDelta < 0n) {
-          usedBlockLength = block.length - blockInnerOffset;
-        } else {
-          usedBlockLength = safeNumber(top - block.offset) - blockInnerOffset;
-        }
-
-        const blockView = new Uint8Array(block.data, blockInnerOffset, usedBlockLength);
-        sliceView.set(blockView, rangeInnerOffset);
+        sliceView.set(
+          new Uint8Array(block.data, blockInnerOffset, usedBlockLength),
+          rangeInnerOffset,
+        );
       }
-
       return sliceData;
     });
   }

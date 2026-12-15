@@ -1,7 +1,8 @@
 import BaseDecoder, { type BaseDecoderParameters } from './basedecoder.js';
 
 /**
- * Decoder using browser image decoding facilities (e.g. WebP).
+ * Decoder for browser-native image encodings such as WebP (`Compression = 50001`),
+ * powered by `createImageBitmap` and a 2D `<canvas>` or `OffscreenCanvas`.
  */
 export default class WebImageDecoder extends BaseDecoder {
   constructor(parameters: BaseDecoderParameters) {
@@ -17,8 +18,7 @@ export default class WebImageDecoder extends BaseDecoder {
   }
 
   override async decodeBlock(buffer: ArrayBuffer): Promise<ArrayBuffer> {
-    const blob = new Blob([buffer]);
-    const imageBitmap = await createImageBitmap(blob);
+    const imageBitmap = await createImageBitmap(new Blob([buffer]));
 
     let canvas: HTMLCanvasElement | OffscreenCanvas;
     if (typeof document !== 'undefined') {

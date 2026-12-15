@@ -6,7 +6,7 @@ import {
   resampleBilinear,
   resampleBilinearInterleaved,
   resampleInterleaved,
-} from '../src/resample.js';
+} from '../src/image/resample.js';
 
 describe('resampleBilinear endpoint alignment', () => {
   it('aligns grid endpoints when upsampling and downsampling (planar)', () => {

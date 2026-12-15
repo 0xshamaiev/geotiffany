@@ -1,5 +1,5 @@
+import { AbortError, safeNumber } from '../binary/utils.js';
 import type { Slice, SliceWithData } from '../types.js';
-import { AbortError, safeNumber } from '../utils.js';
 import { BaseSource } from './basesource.js';
 
 class ArrayBufferSource extends BaseSource {
@@ -27,6 +27,11 @@ class ArrayBufferSource extends BaseSource {
   }
 }
 
+/**
+ * Creates a {@link BaseSource} backed by an in-memory `ArrayBuffer`.
+ *
+ * @param arrayBuffer - Complete TIFF/BigTIFF bytes in memory.
+ */
 export function makeBufferSource(arrayBuffer: ArrayBuffer): BaseSource {
   return new ArrayBufferSource(arrayBuffer);
 }

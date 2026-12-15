@@ -1,7 +1,7 @@
 import { deflateSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { getDecoder, getDecoderParameters } from '../src/compression/index.js';
-import type { ImageFileDirectory } from '../src/imagefiledirectory.js';
+import type { ImageFileDirectory } from '../src/ifd/directory.js';
 import Pool, { setWorkerFactory } from '../src/pool.js';
 import create from '../src/worker/create-node.js';
 import type { WorkerLike } from '../src/worker/types.js';

@@ -8,6 +8,9 @@ async function init(): Promise<typeof decode> {
   return decode;
 }
 
+/**
+ * Lazily initializes the LERC WASM module in browser environments using the inlined WASM data URL.
+ */
 export default function loadLerc(): Promise<typeof decode> {
   decoderPromise ??= init();
   return decoderPromise;

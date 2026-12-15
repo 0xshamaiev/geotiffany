@@ -43,6 +43,9 @@ class NodeWorkerAdapter implements WorkerLike {
   }
 }
 
+/**
+ * Instantiates a Node.js `worker_threads` decoder worker adapted to {@link WorkerLike}.
+ */
 export default function create(): WorkerLike {
   const workerUrl = import.meta.url.endsWith('.ts')
     ? new URL('../../dist/worker/decoder-node.js', import.meta.url)
