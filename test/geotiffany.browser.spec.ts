@@ -4,10 +4,13 @@ import WebImageDecoder from '../src/compression/webimage.js';
 import {
   fromArrayBuffer,
   fromBlob,
+  fromFile,
   fromUrl,
   fromUrls,
   type GeoTIFF,
+  makeFileSource,
   Pool,
+  setWorkerFactory,
   writeArrayBuffer,
 } from '../src/geotiffany.js';
 import { AbortError } from '../src/utils.js';
@@ -64,6 +67,11 @@ describe('Browser environment & ES2025 APIs', () => {
     expect(typeof createImageBitmap).toBe('function');
     expect(typeof OffscreenCanvas).toBe('function');
     expect(typeof Blob).toBe('function');
+  });
+
+  it('rejects Node-only fromFile / makeFileSource cleanly in the browser', async () => {
+    expect(() => makeFileSource('/tmp/test.tif')).toThrow(/only supported in Node\.js/i);
+    await expect(fromFile('/tmp/test.tif')).rejects.toThrow(/only supported in Node\.js/i);
   });
 });
 
@@ -376,6 +384,32 @@ describe('ESM Web Worker Pool', () => {
     expect(workerRasters).toHaveLength(3);
     for (let i = 0; i < 3; i++) {
       expect(workerRasters[i]).toEqual(mainRasters[i]);
+    }
+  });
+
+  it('supports overriding the default worker factory via setWorkerFactory for new Pool()', async () => {
+    let factoryCalls = 0;
+    setWorkerFactory(() => {
+      factoryCalls++;
+      return new Worker(new URL('../src/worker/decoder-browser.ts', import.meta.url), {
+        type: 'module',
+      });
+    });
+
+    const customPool = new Pool(1);
+    try {
+      const buf = await fetchFixtureBuffer('deflate_predictor_tiled.tiff');
+      const tiff = await fromArrayBuffer(buf);
+      const image = await tiff.getImage();
+      const [mainOut, workerOut] = await Promise.all([
+        image.readRasters({ window: [200, 200, 210, 210] }),
+        image.readRasters({ window: [200, 200, 210, 210], pool: customPool }),
+      ]);
+      expect(factoryCalls).toBe(1);
+      expect(workerOut).toEqual(mainOut);
+    } finally {
+      await customPool.destroy();
+      setWorkerFactory(null);
     }
   });
 });

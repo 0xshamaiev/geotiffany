@@ -20,18 +20,35 @@
     "url": "git+https://github.com/0xshamaiev/geotiffany.git"
   },
   "type": "module",
-  "sideEffects": false,
+  "sideEffects": [
+    "./dist/worker/decoder-browser.js",
+    "./dist/worker/decoder-node.js"
+  ],
   "exports": {
     ".": {
       "types": "./dist/geotiffany.d.ts",
       "default": "./dist/geotiffany.js"
+    },
+    "./worker": {
+      "types": "./dist/worker/decoder-browser.d.ts",
+      "browser": "./dist/worker/decoder-browser.js",
+      "default": "./dist/worker/decoder-node.js"
     }
   },
   "imports": {
+    "#file-source": {
+      "types": "./src/source/file-node.ts",
+      "browser": "./dist/source/file-browser.js",
+      "default": "./dist/source/file-node.js"
+    },
     "#worker-create": {
       "types": "./src/worker/create-browser.ts",
       "browser": "./dist/worker/create-browser.js",
       "default": "./dist/worker/create-node.js"
+    },
+    "#worker-inline": {
+      "types": "./src/worker/decoder-inline.d.ts",
+      "default": "./dist/worker/decoder-inline.js"
     },
     "#lerc-loader": {
       "types": "./src/compression/lerc-node.ts",

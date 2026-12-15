@@ -45,7 +45,7 @@ class NodeWorkerAdapter implements WorkerLike {
 
 export default function create(): WorkerLike {
   const workerUrl = import.meta.url.endsWith('.ts')
-    ? new URL('../../dist/worker/decoder.js', import.meta.url)
-    : new URL('./decoder.js', import.meta.url);
+    ? new URL('../../dist/worker/decoder-node.js', import.meta.url)
+    : new URL('./decoder-node.js', import.meta.url);
   return new NodeWorkerAdapter(workerUrl);
 }

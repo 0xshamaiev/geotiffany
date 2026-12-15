@@ -11,7 +11,6 @@ const lercWasmDataUrl = `data:application/wasm;base64,${readFileSync(lercWasmPat
 
 const LERC_WASM_VIRTUAL_ID = '\0lerc-wasm-url';
 const NODE_MODULE_STUB_ID = '\0lerc-node-module-stub';
-const NODE_WORKER_THREADS_STUB_ID = '\0node-worker-threads-stub';
 
 function createBrowserInstances() {
   return [{ browser: 'chromium' as const }, { browser: 'webkit' as const }];
@@ -27,7 +26,10 @@ function vitestWorkerRunnerShimPlugin() {
     name: 'geotiffany-vitest-worker-runner-shim',
     transform(code: string, id: string) {
       const cleanId = id.split('?')[0];
-      if (cleanId.endsWith('/worker/decoder.ts') || cleanId.endsWith('/worker/decoder.js')) {
+      if (
+        cleanId.endsWith('/worker/decoder-browser.ts') ||
+        cleanId.endsWith('/worker/decoder-browser.js')
+      ) {
         return `globalThis.__vitest_browser_runner__ ??= { wrapDynamicImport: (fn) => fn() };\n${code}`;
       }
       return null;
@@ -45,9 +47,6 @@ function lercBrowserPlugin() {
       if (id === 'module' || id === 'node:module') {
         return NODE_MODULE_STUB_ID;
       }
-      if (id === 'node:worker_threads') {
-        return NODE_WORKER_THREADS_STUB_ID;
-      }
       return null;
     },
     load(id: string) {
@@ -56,9 +55,6 @@ function lercBrowserPlugin() {
       }
       if (id === NODE_MODULE_STUB_ID) {
         return 'export const createRequire = undefined;';
-      }
-      if (id === NODE_WORKER_THREADS_STUB_ID) {
-        return 'export const parentPort = null;';
       }
       return null;
     },
@@ -71,6 +67,7 @@ export default defineConfig({
       {
         resolve: {
           alias: {
+            '#file-source': fileURLToPath(new URL('./src/source/file-node.ts', root)),
             '#worker-create': fileURLToPath(new URL('./src/worker/create-node.ts', root)),
             '#lerc-loader': fileURLToPath(new URL('./src/compression/lerc-node.ts', root)),
             '#deflate': fileURLToPath(new URL('./src/compression/deflate-node.ts', root)),
@@ -87,7 +84,10 @@ export default defineConfig({
         plugins: [lercBrowserPlugin(), vitestWorkerRunnerShimPlugin()],
         resolve: {
           alias: {
-            '#worker-create': fileURLToPath(new URL('./src/worker/create-browser.ts', root)),
+            '#file-source': fileURLToPath(new URL('./src/source/file-browser.ts', root)),
+            '#worker-create': fileURLToPath(
+              new URL('./test/helpers/create-browser-src-worker.ts', root),
+            ),
             '#lerc-loader': fileURLToPath(new URL('./src/compression/lerc-browser.ts', root)),
             '#deflate': fileURLToPath(new URL('./src/compression/deflate-browser.ts', root)),
           },

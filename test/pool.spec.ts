@@ -1,8 +1,10 @@
+import { deflateSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { getDecoder, getDecoderParameters } from '../src/compression/index.js';
 import type { ImageFileDirectory } from '../src/imagefiledirectory.js';
-import Pool from '../src/pool.js';
+import Pool, { setWorkerFactory } from '../src/pool.js';
 import create from '../src/worker/create-node.js';
+import type { WorkerLike } from '../src/worker/types.js';
 
 class MockIFD {
   private readonly values: Record<string, unknown>;
@@ -122,5 +124,103 @@ describe('Pool', () => {
     } finally {
       await pool.destroy();
     }
+  });
+
+  it('uses the global factory configured via setWorkerFactory for new Pool()', async () => {
+    let factoryCalls = 0;
+    setWorkerFactory(async () => {
+      factoryCalls++;
+      return create();
+    });
+
+    const pool = new Pool(1);
+    try {
+      const fileDirectory = new MockIFD({
+        Compression: 8,
+        ImageWidth: 4,
+        ImageLength: 1,
+        RowsPerStrip: 1,
+        PlanarConfiguration: 1,
+        BitsPerSample: 8,
+      }) as unknown as ImageFileDirectory;
+      const decoderParameters = await getDecoderParameters(8, fileDirectory);
+      const decoder = pool.bindParameters(8, decoderParameters);
+      const compressed = deflateSync(new Uint8Array([1, 2, 3, 4]));
+      const inputBuffer = compressed.buffer.slice(
+        compressed.byteOffset,
+        compressed.byteOffset + compressed.byteLength,
+      );
+      const decoded = await decoder.decode(inputBuffer);
+      expect(factoryCalls).toBe(1);
+      expect(new Uint8Array(decoded)).toEqual(new Uint8Array([1, 2, 3, 4]));
+    } finally {
+      await pool.destroy();
+      setWorkerFactory(null);
+    }
+  });
+
+  it('prefers explicit createWorker argument over setWorkerFactory and resets with null', async () => {
+    let globalCalls = 0;
+    let explicitCalls = 0;
+    const makeMockWorker = (): WorkerLike => ({
+      addEventListener() {},
+      postMessage() {},
+      terminate() {},
+    });
+
+    setWorkerFactory(() => {
+      globalCalls++;
+      return makeMockWorker();
+    });
+
+    try {
+      const explicitPool = new Pool(1, () => {
+        explicitCalls++;
+        return makeMockWorker();
+      });
+      await explicitPool.destroy();
+      expect(explicitCalls).toBe(1);
+      expect(globalCalls).toBe(0);
+
+      const globalPool = new Pool(2);
+      await globalPool.destroy();
+      expect(globalCalls).toBe(2);
+
+      setWorkerFactory(null);
+      const defaultPool = new Pool(1);
+      await defaultPool.destroy();
+      expect(globalCalls).toBe(2);
+    } finally {
+      setWorkerFactory(null);
+    }
+  });
+
+  it('cleans up already-created workers if factory throws during pool initialization', async () => {
+    let terminated = 0;
+    let calls = 0;
+    const pool = new Pool(2, () => {
+      calls++;
+      if (calls === 1) {
+        return {
+          addEventListener() {},
+          postMessage() {},
+          terminate() {
+            terminated++;
+          },
+        };
+      }
+      throw new Error('Worker creation failed');
+    });
+
+    const decoder = pool.bindParameters(8, {
+      tileWidth: 1,
+      tileHeight: 1,
+      planarConfiguration: 1,
+      bitsPerSample: 8,
+      predictor: 1,
+    });
+    await expect(decoder.decode(new ArrayBuffer(1))).rejects.toThrow('Worker creation failed');
+    expect(terminated).toBe(1);
+    await expect(pool.destroy()).resolves.toBeUndefined();
   });
 });

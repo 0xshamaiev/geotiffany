@@ -1,11 +1,22 @@
 import create from '#worker-create';
 import type { BaseDecoderParameters } from './compression/basedecoder.js';
 import { getDecoder, preferWorker } from './compression/index.js';
-import type { DecoderWorker, WorkerLike, WorkerMessageEvent } from './worker/types.js';
+import type {
+  DecoderWorker,
+  WorkerFactory,
+  WorkerLike,
+  WorkerMessageEvent,
+} from './worker/types.js';
 
-export type { DecoderWorker, WorkerLike };
+export type { DecoderWorker, WorkerFactory, WorkerLike };
 
 const defaultPoolSize = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 2 : 2;
+
+let defaultWorkerFactory: WorkerFactory | null = null;
+
+export function setWorkerFactory(factory: WorkerFactory | null = null): void {
+  defaultWorkerFactory = factory;
+}
 
 interface JobHandlers {
   resolve: (result: { decoded: ArrayBuffer }) => void;
@@ -76,18 +87,27 @@ const finalizationRegistry = new FinalizationRegistry<WorkerLike>((worker) => {
 export class Pool {
   private workerWrappers: Promise<WorkerWrapper[]> | null;
 
-  constructor(size: number | null = defaultPoolSize, createWorker: () => WorkerLike = create) {
+  constructor(size: number | null = defaultPoolSize, createWorker?: WorkerFactory) {
     this.workerWrappers = null;
     if (size) {
+      const factory = createWorker ?? defaultWorkerFactory ?? create;
       this.workerWrappers = (async () => {
         const wrappers: WorkerWrapper[] = [];
-        for (let i = 0; i < size; i++) {
-          const worker = createWorker();
-          const wrapper = new WorkerWrapper(worker);
-          wrappers.push(wrapper);
-          finalizationRegistry.register(wrapper, worker, wrapper);
+        try {
+          for (let i = 0; i < size; i++) {
+            const worker = await factory();
+            const wrapper = new WorkerWrapper(worker);
+            wrappers.push(wrapper);
+            finalizationRegistry.register(wrapper, worker, wrapper);
+          }
+          return wrappers;
+        } catch (error) {
+          for (const wrapper of wrappers) {
+            finalizationRegistry.unregister(wrapper);
+            void wrapper.terminate();
+          }
+          throw error;
         }
-        return wrappers;
       })();
     }
   }
@@ -117,12 +137,13 @@ export class Pool {
 
   async destroy(): Promise<void> {
     if (this.workerWrappers) {
-      const wrappers = await this.workerWrappers;
+      const pending = this.workerWrappers;
+      this.workerWrappers = null;
+      const wrappers = await pending.catch(() => [] as WorkerWrapper[]);
       for (const wrapper of wrappers) {
         finalizationRegistry.unregister(wrapper);
       }
       await Promise.all(wrappers.map((worker) => worker.terminate()));
-      this.workerWrappers = null;
     }
   }
 

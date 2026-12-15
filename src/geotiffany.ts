@@ -1,3 +1,4 @@
+import { makeFileSource } from '#file-source';
 import BaseDecoder, { type BaseDecoderParameters } from './compression/basedecoder.js';
 import { addDecoder, getDecoder } from './compression/index.js';
 import DataSlice from './dataslice.js';
@@ -12,13 +13,12 @@ import GeoTIFFImage, {
 } from './image.js';
 import { ImageFileDirectory, ImageFileDirectoryParser } from './imagefiledirectory.js';
 import { setLogger } from './logging.js';
-import Pool from './pool.js';
+import Pool, { setWorkerFactory } from './pool.js';
 import * as rgb from './rgb.js';
 import { makeBufferSource } from './source/arraybuffer.js';
 import { BaseSource } from './source/basesource.js';
 import { BlockedSource, type BlockedSourceOptions } from './source/blockedsource.js';
 import { BaseClient, BaseResponse, type ClientRequestOptions } from './source/client/base.js';
-import { makeFileSource } from './source/file.js';
 import { makeBlobSource, makeFileReaderSource } from './source/filereader.js';
 import {
   makeCustomSource,
@@ -38,7 +38,7 @@ import type {
   TypedArrayWithDimensions,
 } from './types.js';
 import { toBigInt } from './utils.js';
-import type { DecoderWorker, WorkerLike } from './worker/types.js';
+import type { DecoderWorker, WorkerFactory, WorkerLike } from './worker/types.js';
 import { type GeotiffWriterMetadata, writeGeotiff } from './writer.js';
 
 export type {
@@ -61,6 +61,7 @@ export type {
   TypedArray,
   TypedArrayArrayWithDimensions,
   TypedArrayWithDimensions,
+  WorkerFactory,
   WorkerLike,
 };
 export {
@@ -87,6 +88,7 @@ export {
   registerTag,
   rgb,
   setLogger,
+  setWorkerFactory,
 };
 
 const utf8Decoder = new TextDecoder('utf-8');

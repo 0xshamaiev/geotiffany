@@ -14,9 +14,9 @@ The modern, ES2025-native successor to [geotiff.js](https://github.com/geotiffjs
   - Native `Float16Array` and `DataView.prototype.getFloat16` for 16-bit floating-point rasters.
   - Native `DecompressionStream('deflate')` (no `pako`).
   - Native `fetch` + `AbortSignal` + `Blob.prototype.arrayBuffer` (no `xhr`, `http`, `parse-headers`, or `node-abort-controller`).
-  - Native ESM Web Workers in browsers + thin `node:worker_threads` adapter in Node `>= 24` (no `web-worker` or Blob-inlining hacks).
+  - Lazy self-contained ESM Blob Web Workers in browsers (zero-config across Angular, Vite, Webpack, esbuild, and OpenLayers), optional `setWorkerFactory` + `geotiffany/worker` for strict-CSP or bundler-managed workers, and a thin `node:worker_threads` adapter in Node `>= 24`.
   - Supports `await using` (`Symbol.asyncDispose`) on `GeoTIFF` and `BaseSource`.
-- **Compatible v3 Core API**: `fromUrl`, `fromUrls`, `fromArrayBuffer`, `fromBlob`, `fromFile`, `fromCustomClient`, `GeoTIFF`, `MultiGeoTIFF`, `GeoTIFFImage`, `Pool`, `writeArrayBuffer`, `addDecoder`, `getDecoder`.
+- **Compatible v3 Core API**: `fromUrl`, `fromUrls`, `fromArrayBuffer`, `fromBlob`, `fromFile`, `fromCustomClient`, `GeoTIFF`, `MultiGeoTIFF`, `GeoTIFFImage`, `Pool`, `setWorkerFactory`, `writeArrayBuffer`, `addDecoder`, `getDecoder`.
 
 ## Requirements
 
@@ -35,6 +35,24 @@ const rasters = await image.readRasters({ pool: new Pool() });
 await using localTiff = await fromFile('./sample.tif');
 const localImage = await localTiff.getImage();
 const pixels = await localImage.readRasters();
+```
+
+### Custom / Bundler-Managed Workers (Strict CSP, Angular, Custom Decoders)
+
+By default, `new Pool()` works with zero bundler configuration by lazily importing an inline Blob URL worker on first use. If your app disallows `blob:` workers via CSP, wants bundler-split worker chunks, or registers custom decoders via `addDecoder`, define a worker file and register it once via `setWorkerFactory` (which also applies to libraries like OpenLayers that call `new Pool()` internally):
+
+```ts
+// geotiff.worker.ts
+import 'geotiffany/worker';
+```
+
+```ts
+// app bootstrap
+import { setWorkerFactory } from 'geotiffany';
+
+setWorkerFactory(
+  () => new Worker(new URL('./geotiff.worker', import.meta.url), { type: 'module' }),
+);
 ```
 
 ## Development

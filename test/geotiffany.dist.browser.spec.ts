@@ -3,9 +3,12 @@ import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 import {
   fromArrayBuffer,
   fromBlob,
+  fromFile,
   fromUrl,
   fromUrls,
+  makeFileSource,
   Pool,
+  setWorkerFactory,
   writeArrayBuffer,
 } from '../dist/geotiffany.js';
 import {
@@ -88,6 +91,15 @@ describe('Built dist/ browser bundle (package.json browser imports)', () => {
     const deflateOut = await deflateImg.readRasters({ window: [200, 200, 210, 210], pool });
     expect(deflateOut).toHaveLength(15);
 
+    const zstdBuf = await fetchFixtureBuffer('zstd.tiff');
+    const zstdTiff = await fromArrayBuffer(zstdBuf);
+    const zstdImg = await zstdTiff.getImage();
+    const [zstdMain, zstdWorker] = await Promise.all([
+      zstdImg.readRasters({ window: [200, 200, 210, 210] }),
+      zstdImg.readRasters({ window: [200, 200, 210, 210], pool }),
+    ]);
+    expect(zstdWorker).toEqual(zstdMain);
+
     const f16Tiff = await fromArrayBuffer(await fetchFixtureBuffer('float_n_bit_16.tiff'));
     const f16Img = await f16Tiff.getImage();
     const [f16Band] = await f16Img.readRasters({ window: [0, 0, 8, 8] });
@@ -108,5 +120,48 @@ describe('Built dist/ browser bundle (package.json browser imports)', () => {
     const [rtBand] = await (await roundTripped.getImage()).readRasters();
     expect(rtBand).toBeInstanceOf(Uint16Array);
     expect(Array.from(rtBand as Uint16Array)).toEqual([1, 2, 3, 4]);
+  });
+
+  it('works with zero-argument new Pool() via lazy Blob URL worker and supports setWorkerFactory override', async () => {
+    const deflateBuf = await fetchFixtureBuffer('deflate_predictor_tiled.tiff');
+    const tiff = await fromArrayBuffer(deflateBuf);
+    const image = await tiff.getImage();
+    const expected = await image.readRasters({ window: [200, 200, 210, 210] });
+
+    // OpenLayers calls `new Pool()` with no arguments
+    const defaultPool = new Pool();
+    try {
+      const blobOut = await image.readRasters({ window: [200, 200, 210, 210], pool: defaultPool });
+      expect(blobOut).toEqual(expected);
+    } finally {
+      await defaultPool.destroy();
+    }
+
+    // Apps with strict CSP or bundler-managed workers can register a custom worker via setWorkerFactory
+    let factoryCalls = 0;
+    setWorkerFactory(() => {
+      factoryCalls++;
+      return new Worker(new URL('../dist/worker/decoder-browser.js', import.meta.url), {
+        type: 'module',
+      });
+    });
+
+    const customPool = new Pool(1);
+    try {
+      const customOut = await image.readRasters({
+        window: [200, 200, 210, 210],
+        pool: customPool,
+      });
+      expect(factoryCalls).toBe(1);
+      expect(customOut).toEqual(expected);
+    } finally {
+      await customPool.destroy();
+      setWorkerFactory(null);
+    }
+  });
+
+  it('throws cleanly when calling fromFile / makeFileSource in dist/ browser bundle', async () => {
+    expect(() => makeFileSource('/tmp/test.tif')).toThrow(/only supported in Node\.js/i);
+    await expect(fromFile('/tmp/test.tif')).rejects.toThrow(/only supported in Node\.js/i);
   });
 });

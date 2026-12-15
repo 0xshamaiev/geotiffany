@@ -8,6 +8,8 @@ export interface WorkerLike {
   terminate(): unknown;
 }
 
+export type WorkerFactory = () => WorkerLike | Promise<WorkerLike>;
+
 export interface DecoderWorker {
   decode(buffer: ArrayBuffer): Promise<ArrayBuffer>;
 }
