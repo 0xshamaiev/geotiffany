@@ -4,12 +4,18 @@
   You can view that here:
   https://github.com/photopea/UTIF.js/blob/master/LICENSE
 */
-import { fieldTagTypes, fieldTypes, geoKeyNames, tags } from './globals.js';
+import {
+  type FieldTypeName,
+  fieldTagTypes,
+  fieldTypes,
+  geoKeyNames,
+  getFieldTypeSize,
+  tags,
+} from './globals.js';
 import type { TypedArray } from './types.js';
 import {
   assign,
   endsWith,
-  forEach,
   invert,
   isTypedFloatArray,
   isTypedIntArray,
@@ -34,7 +40,7 @@ export interface GeotiffWriterMetadata {
   ModelTransformation?: number[];
   ModelTiepoint?: number[];
   GeoKeyDirectory?: number[];
-  GeoAsciiParams?: string;
+  GeoAsciiParams?: string | string[];
   GeoDoubleParams?: number[];
   Orientation?: number | number[];
   ResolutionUnit?: number | number[];
@@ -46,6 +52,7 @@ export interface GeotiffWriterMetadata {
   TileLength?: number | number[];
   TileOffsets?: number[];
   TileByteCounts?: number | number[];
+  GDAL_METADATA?: string;
   GDAL_NODATA?: string;
   GeographicTypeGeoKey?: number | number[];
   ProjectedCSTypeGeoKey?: number | number[];
@@ -65,7 +72,6 @@ for (const [key, val] of Object.entries(geoKeyName2Code)) {
 }
 
 const typeName2byte = fieldTypes;
-const numBytesInIfd = 1000;
 
 const ui8 = new Uint8Array(8);
 const fl64 = new Float64Array(ui8.buffer);
@@ -76,23 +82,81 @@ const binBE = {
     buff[p + 1] = n & 255;
   },
   writeUint: (buff: Uint8Array, p: number, n: number): void => {
-    buff[p] = (n >> 24) & 255;
-    buff[p + 1] = (n >> 16) & 255;
-    buff[p + 2] = (n >> 8) & 255;
-    buff[p + 3] = (n >> 0) & 255;
+    buff[p] = (n >>> 24) & 255;
+    buff[p + 1] = (n >>> 16) & 255;
+    buff[p + 2] = (n >>> 8) & 255;
+    buff[p + 3] = n & 255;
   },
   writeASCII: (buff: Uint8Array, p: number, s: string): void => {
-    times(s.length, (i) => {
+    for (let i = 0; i < s.length; i++) {
       buff[p + i] = s.charCodeAt(i);
-    });
+    }
   },
   writeDouble: (buff: Uint8Array, p: number, n: number): void => {
     fl64[0] = n;
-    times(8, (i) => {
+    for (let i = 0; i < 8; i++) {
       buff[p + i] = ui8[7 - i];
-    });
+    }
   },
 };
+
+function normalizeAsciiValue(val: unknown): string {
+  if (Array.isArray(val)) {
+    return val
+      .map((entry) => {
+        const str = String(entry);
+        return str.endsWith('\u0000') ? str : `${str}\u0000`;
+      })
+      .join('');
+  }
+  const str = String(val);
+  return str.endsWith('\u0000') ? str : `${str}\u0000`;
+}
+
+function resolveWriteTagType(key: number, val: unknown): FieldTypeName {
+  const typeName = fieldTagTypes[key];
+  if (!typeName) {
+    throw new Error(`unknown type of tag: ${key}`);
+  }
+  if (typeName === 'SHORT' && (key === 256 || key === 257)) {
+    const arr = val as number[];
+    if (arr.some((v) => v > 0xffff)) {
+      return 'LONG';
+    }
+  }
+  return typeName;
+}
+
+function getSortedIfdKeys(ifd: Record<number, unknown>): number[] {
+  return Object.keys(ifd)
+    .filter((key) => key !== undefined && key !== null && key !== 'undefined')
+    .map(Number)
+    .sort((a, b) => a - b);
+}
+
+function measureIFD(startOffset: number, ifd: Record<number, unknown>): number {
+  const keys = getSortedIfdKeys(ifd);
+  let eoff = startOffset + 2 + 12 * keys.length + 4;
+
+  for (const key of keys) {
+    let val = ifd[key];
+    if (val === undefined) {
+      throw new Error(`failed to get value for key ${key}`);
+    }
+    const typeName = resolveWriteTagType(key, val);
+    const typeNum = typeName2byte[typeName];
+    if (typeName === 'ASCII') {
+      val = normalizeAsciiValue(val);
+    }
+    const num = (val as ArrayLike<unknown>).length;
+    const dlen = getFieldTypeSize(typeNum) * num;
+    if (dlen > 4) {
+      eoff += dlen + (dlen & 1);
+    }
+  }
+
+  return eoff;
+}
 
 const writeIFD = (
   data: Uint8Array,
@@ -100,9 +164,7 @@ const writeIFD = (
   ifd: Record<number, unknown>,
 ): [number, number] => {
   let offset = startOffset;
-  const keys = Object.keys(ifd)
-    .filter((key) => key !== undefined && key !== null && key !== 'undefined')
-    .map(Number);
+  const keys = getSortedIfdKeys(ifd);
 
   binBE.writeUshort(data, offset, keys.length);
   offset += 2;
@@ -110,19 +172,16 @@ const writeIFD = (
   let eoff = offset + 12 * keys.length + 4;
 
   for (const key of keys) {
-    const typeName = fieldTagTypes[key];
-    if (!typeName) {
-      throw new Error(`unknown type of tag: ${key}`);
-    }
-    const typeNum = typeName2byte[typeName];
-
     let val = ifd[key];
     if (val === undefined) {
       throw new Error(`failed to get value for key ${key}`);
     }
 
-    if (typeName === 'ASCII' && typeof val === 'string' && !endsWith(val, '\u0000')) {
-      val += '\u0000';
+    const typeName = resolveWriteTagType(key, val);
+    const typeNum = typeName2byte[typeName];
+
+    if (typeName === 'ASCII') {
+      val = normalizeAsciiValue(val);
     }
 
     const num = (val as ArrayLike<unknown>).length;
@@ -136,7 +195,7 @@ const writeIFD = (
     binBE.writeUint(data, offset, num);
     offset += 4;
 
-    let dlen = [-1, 1, 1, 2, 4, 8, 0, 0, 0, 0, 0, 0, 8][typeNum] * num;
+    let dlen = getFieldTypeSize(typeNum) * num;
     let toff = offset;
 
     if (dlen > 4) {
@@ -148,25 +207,25 @@ const writeIFD = (
       binBE.writeASCII(data, toff, val as string);
     } else if (typeName === 'SHORT') {
       const arr = val as number[];
-      times(num, (i) => {
+      for (let i = 0; i < num; i++) {
         binBE.writeUshort(data, toff + 2 * i, arr[i]);
-      });
+      }
     } else if (typeName === 'LONG') {
       const arr = val as number[];
-      times(num, (i) => {
+      for (let i = 0; i < num; i++) {
         binBE.writeUint(data, toff + 4 * i, arr[i]);
-      });
+      }
     } else if (typeName === 'RATIONAL') {
       const arr = val as number[];
-      times(num, (i) => {
+      for (let i = 0; i < num; i++) {
         binBE.writeUint(data, toff + 8 * i, Math.round(arr[i] * 10000));
         binBE.writeUint(data, toff + 8 * i + 4, 10000);
-      });
+      }
     } else if (typeName === 'DOUBLE') {
       const arr = val as number[];
-      times(num, (i) => {
+      for (let i = 0; i < num; i++) {
         binBE.writeDouble(data, toff + 8 * i, arr[i]);
-      });
+      }
     }
 
     if (dlen > 4) {
@@ -180,10 +239,7 @@ const writeIFD = (
   return [offset, eoff];
 };
 
-const encodeIfds = (ifds: Array<Record<number, unknown>>): ArrayBuffer => {
-  const data = new Uint8Array(numBytesInIfd);
-  let offset = 4;
-
+const writeHeaderAndIfds = (data: Uint8Array, ifds: Array<Record<number, unknown>>): number => {
   // Big-endian byte order ('MM')
   data[0] = 77;
   data[1] = 77;
@@ -191,21 +247,17 @@ const encodeIfds = (ifds: Array<Record<number, unknown>>): ArrayBuffer => {
   data[3] = 42;
 
   let ifdo = 8;
-  binBE.writeUint(data, offset, ifdo);
-  offset += 4;
+  binBE.writeUint(data, 4, ifdo);
 
-  ifds.forEach((ifd, i) => {
-    const noffs = writeIFD(data, ifdo, ifd);
-    if (noffs[1] > numBytesInIfd) {
-      throw new Error('Writing of IFDs with more than 1000 bytes is not supported');
-    }
+  for (let i = 0; i < ifds.length; i++) {
+    const noffs = writeIFD(data, ifdo, ifds[i]);
     ifdo = noffs[1];
     if (i < ifds.length - 1) {
       binBE.writeUint(data, noffs[0], ifdo);
     }
-  });
+  }
 
-  return data.slice(0, ifdo).buffer;
+  return ifdo;
 };
 
 const encodeImage = (
@@ -227,10 +279,10 @@ const encodeImage = (
     305: 'geotiffany',
   };
 
-  function countsToOffsets(counts: number[]): number[] {
+  function countsToOffsets(counts: number[], baseOffset: number): number[] {
     let total = 0;
     return counts.map((count) => {
-      const value = numBytesInIfd + total;
+      const value = baseOffset + total;
       total += count;
       return value;
     });
@@ -239,9 +291,9 @@ const encodeImage = (
   const stripByteCounts = metadata[279] as number[] | undefined;
   const tileByteCounts = metadata[325] as number[] | undefined;
   if (tileByteCounts) {
-    ifd[324] = countsToOffsets(tileByteCounts); // TileOffsets
+    ifd[324] = countsToOffsets(tileByteCounts, 0); // TileOffsets placeholder for sizing
   } else if (stripByteCounts) {
-    ifd[273] = countsToOffsets(stripByteCounts); // StripOffsets
+    ifd[273] = countsToOffsets(stripByteCounts, 0); // StripOffsets placeholder for sizing
     ifd[278] = [height]; // RowsPerStrip
   }
 
@@ -249,7 +301,15 @@ const encodeImage = (
     ifd[Number(k)] = v;
   }
 
-  const prfx = new Uint8Array(encodeIfds([ifd]));
+  // Pass 1: measure exact word-aligned IFD size so pixel data starts immediately after
+  const dataOffset = measureIFD(8, ifd);
+
+  // Fill real StripOffsets / TileOffsets unless caller explicitly provided TileOffsets
+  if (tileByteCounts && metadata[324] === undefined) {
+    ifd[324] = countsToOffsets(tileByteCounts, dataOffset);
+  } else if (stripByteCounts && !tileByteCounts) {
+    ifd[273] = countsToOffsets(stripByteCounts, dataOffset);
+  }
 
   const dataType = values.constructor.name as keyof typeof typeMap;
   const TypedArrayCtor = typeMap[dataType];
@@ -259,45 +319,67 @@ const encodeImage = (
     elementSize = TypedArrayCtor.BYTES_PER_ELEMENT;
   }
 
-  const data = new Uint8Array(numBytesInIfd + values.length * elementSize);
+  const data = new Uint8Array(dataOffset + values.length * elementSize);
 
-  times(prfx.length, (i) => {
-    data[i] = prfx[i];
-  });
+  // Pass 2: serialize TIFF header and IFD directly into the output buffer
+  writeHeaderAndIfds(data, [ifd]);
 
-  const scratchBuffer = new ArrayBuffer(elementSize);
-  const scratchView = new DataView(scratchBuffer);
-  const scratchBytes = new Uint8Array(scratchBuffer);
-
-  forEach(values as ArrayLike<number | bigint>, (value, i) => {
-    if (!TypedArrayCtor) {
-      data[numBytesInIfd + i] = Number(value);
-      return;
+  if (!TypedArrayCtor) {
+    const arr = values as number[];
+    for (let i = 0; i < arr.length; i++) {
+      data[dataOffset + i] = arr[i];
     }
+    return data.buffer;
+  }
 
-    if (dataType === 'Float64Array') {
-      scratchView.setFloat64(0, Number(value), false);
-    } else if (dataType === 'Float32Array') {
-      scratchView.setFloat32(0, Number(value), false);
-    } else if (dataType === 'Float16Array') {
-      scratchView.setFloat16(0, Number(value), false);
-    } else if (dataType === 'Uint32Array') {
-      scratchView.setUint32(0, Number(value), false);
-    } else if (dataType === 'Uint16Array') {
-      scratchView.setUint16(0, Number(value), false);
-    } else if (dataType === 'Uint8Array') {
-      scratchView.setUint8(0, Number(value));
-    } else if (dataType === 'BigUint64Array') {
-      scratchView.setBigUint64(0, BigInt(value), false);
-    } else if (dataType === 'BigInt64Array') {
-      scratchView.setBigInt64(0, BigInt(value), false);
-    }
+  if (values instanceof Uint8Array || values instanceof Uint8ClampedArray) {
+    data.set(values, dataOffset);
+    return data.buffer;
+  }
 
-    const idx = numBytesInIfd + i * elementSize;
-    for (let j = 0; j < elementSize; j++) {
-      data[idx + j] = scratchBytes[j];
+  if (values instanceof Int8Array) {
+    data.set(new Uint8Array(values.buffer, values.byteOffset, values.byteLength), dataOffset);
+    return data.buffer;
+  }
+
+  const view = new DataView(data.buffer, dataOffset);
+  if (values instanceof Float64Array) {
+    for (let i = 0; i < values.length; i++) {
+      view.setFloat64(i * 8, values[i], false);
     }
-  });
+  } else if (values instanceof Float32Array) {
+    for (let i = 0; i < values.length; i++) {
+      view.setFloat32(i * 4, values[i], false);
+    }
+  } else if (values instanceof Float16Array) {
+    for (let i = 0; i < values.length; i++) {
+      view.setFloat16(i * 2, values[i], false);
+    }
+  } else if (values instanceof Uint32Array) {
+    for (let i = 0; i < values.length; i++) {
+      view.setUint32(i * 4, values[i], false);
+    }
+  } else if (values instanceof Int32Array) {
+    for (let i = 0; i < values.length; i++) {
+      view.setInt32(i * 4, values[i], false);
+    }
+  } else if (values instanceof Uint16Array) {
+    for (let i = 0; i < values.length; i++) {
+      view.setUint16(i * 2, values[i], false);
+    }
+  } else if (values instanceof Int16Array) {
+    for (let i = 0; i < values.length; i++) {
+      view.setInt16(i * 2, values[i], false);
+    }
+  } else if (values instanceof BigUint64Array) {
+    for (let i = 0; i < values.length; i++) {
+      view.setBigUint64(i * 8, values[i], false);
+    }
+  } else if (values instanceof BigInt64Array) {
+    for (let i = 0; i < values.length; i++) {
+      view.setBigInt64(i * 8, values[i], false);
+    }
+  }
 
   return data.buffer;
 };
@@ -327,8 +409,9 @@ export function writeGeotiff(
   data: number[] | number[][][] | TypedArray,
   metadata: GeotiffWriterMetadata,
 ): ArrayBuffer {
+  const finalMetadata: GeotiffWriterMetadata = { ...metadata };
   const isFlattened = typeof data[0] === 'number' || typeof data[0] === 'bigint';
-  const isTiled = metadata.TileByteCounts !== undefined;
+  const isTiled = finalMetadata.TileByteCounts !== undefined;
 
   let height: number;
   let numBands: number;
@@ -337,23 +420,25 @@ export function writeGeotiff(
 
   if (isFlattened) {
     const arrayFlat = data as number[] | TypedArray;
-    const metaHeight = metadata.height || metadata.ImageLength;
+    const metaHeight = finalMetadata.height || finalMetadata.ImageLength;
     if (metaHeight === undefined || typeof metaHeight !== 'number') {
       throw new Error('height is required to be a number in metadata if data is a flat array');
     }
     height = metaHeight;
-    const metaWidth = metadata.width || metadata.ImageWidth;
+    const metaWidth = finalMetadata.width || finalMetadata.ImageWidth;
     if (metaWidth === undefined || typeof metaWidth !== 'number') {
       throw new Error('width is required to be a number in metadata if data is a flat array');
     }
     width = metaWidth;
-    numBands = metadata.SamplesPerPixel
-      ? (metadata.SamplesPerPixel as number)
+    numBands = finalMetadata.SamplesPerPixel
+      ? (finalMetadata.SamplesPerPixel as number)
       : arrayFlat.length / (height * width);
     flattenedValues = arrayFlat;
   } else {
     const array3d = data as number[][][];
-    numBands = metadata.SamplesPerPixel ? (metadata.SamplesPerPixel as number) : array3d.length;
+    numBands = finalMetadata.SamplesPerPixel
+      ? (finalMetadata.SamplesPerPixel as number)
+      : array3d.length;
     height = array3d[0].length;
     width = array3d[0][0].length;
     const flat: number[] = [];
@@ -367,29 +452,28 @@ export function writeGeotiff(
     flattenedValues = flat;
   }
 
-  metadata.ImageLength = height;
-  delete metadata.height;
-  metadata.ImageWidth = width;
-  delete metadata.width;
+  finalMetadata.ImageLength = height;
+  delete finalMetadata.height;
+  finalMetadata.ImageWidth = width;
+  delete finalMetadata.width;
 
   if (isTiled) {
-    if (metadata.SamplesPerPixel === undefined) {
+    if (finalMetadata.SamplesPerPixel === undefined) {
       throw new Error('SamplesPerPixel must be specified when writing tiled images');
     }
-    if (metadata.TileWidth === undefined || metadata.TileLength === undefined) {
+    if (finalMetadata.TileWidth === undefined || finalMetadata.TileLength === undefined) {
       throw new Error('Both TileWidth and TileLength must be specified when writing tiled images');
     }
   }
 
-  if (!metadata.BitsPerSample) {
+  if (!finalMetadata.BitsPerSample) {
     let bitsPerSample = 8;
     if (ArrayBuffer.isView(flattenedValues)) {
       bitsPerSample = 8 * (flattenedValues as TypedArray).BYTES_PER_ELEMENT;
     }
-    metadata.BitsPerSample = times(numBands, () => bitsPerSample);
+    finalMetadata.BitsPerSample = times(numBands, () => bitsPerSample);
   }
 
-  const finalMetadata = metadata;
   if (!('Compression' in finalMetadata)) {
     finalMetadata.Compression = metadataDefaults.Compression;
   }
@@ -444,7 +528,7 @@ export function writeGeotiff(
     !Object.hasOwn(finalMetadata, 'ProjectedCSTypeGeoKey')
   ) {
     finalMetadata.GeographicTypeGeoKey = 4326;
-    if (!finalMetadata.ModelTransformation) {
+    if (!finalMetadata.ModelTransformation && !finalMetadata.ModelTiepoint) {
       finalMetadata.ModelTiepoint = [0, 0, 0, -180, 90, 0];
     }
     finalMetadata.GeogCitationGeoKey = 'WGS 84';
@@ -456,15 +540,26 @@ export function writeGeotiff(
     .sort((a, b) => name2code[a] - name2code[b]);
 
   if (!finalMetadata.GeoKeyDirectory) {
-    let geoAsciiParams = finalMetadata.GeoAsciiParams || '';
-    if (typeof geoAsciiParams !== 'string') {
-      throw new Error('GeoAsciiParams must be a string if provided');
+    let geoAsciiParams = '';
+    if (finalMetadata.GeoAsciiParams !== undefined) {
+      if (
+        typeof finalMetadata.GeoAsciiParams !== 'string' &&
+        !Array.isArray(finalMetadata.GeoAsciiParams)
+      ) {
+        throw new Error('GeoAsciiParams must be a string or string[] if provided');
+      }
+      geoAsciiParams = Array.isArray(finalMetadata.GeoAsciiParams)
+        ? normalizeAsciiValue(finalMetadata.GeoAsciiParams)
+        : finalMetadata.GeoAsciiParams;
     }
     let currentAsciiOffset = geoAsciiParams.length;
-    const geoDoubleParams = finalMetadata.GeoDoubleParams || [];
-    if (!Array.isArray(geoDoubleParams)) {
+    if (
+      finalMetadata.GeoDoubleParams !== undefined &&
+      !Array.isArray(finalMetadata.GeoDoubleParams)
+    ) {
       throw new Error('GeoDoubleParams must be an array if provided');
     }
+    const geoDoubleParams = finalMetadata.GeoDoubleParams ? [...finalMetadata.GeoDoubleParams] : [];
     let currentDoubleIndex = geoDoubleParams.length;
 
     const GeoKeyDirectory = [1, 1, 0, 0];
@@ -563,11 +658,11 @@ export function writeGeotiff(
   }
 
   if (isTiled) {
-    metadata.TileByteCounts = wrapArray(metadata.TileByteCounts as number | number[]);
-  } else if (metadata.RowsPerStrip) {
-    metadata.RowsPerStrip = wrapArray(metadata.RowsPerStrip);
+    finalMetadata.TileByteCounts = wrapArray(finalMetadata.TileByteCounts as number | number[]);
+  } else if (finalMetadata.RowsPerStrip) {
+    finalMetadata.RowsPerStrip = wrapArray(finalMetadata.RowsPerStrip);
   }
 
-  const encodedMetadata = convertToTids(metadata);
+  const encodedMetadata = convertToTids(finalMetadata);
   return encodeImage(flattenedValues, width, height, encodedMetadata);
 }

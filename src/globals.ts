@@ -190,6 +190,7 @@ export const tagDictionary = {
   GeoDoubleParams: { tag: 34736, type: fieldTypes.DOUBLE, isArray: true, eager: true },
   GeoAsciiParams: { tag: 34737, type: fieldTypes.ASCII, eager: true },
   LercParameters: { tag: 50674, eager: true },
+  RPCCoefficientTag: { tag: 50844, type: fieldTypes.DOUBLE, isArray: true },
 } as const;
 
 export type TagName = keyof typeof tagDictionary;
@@ -315,6 +316,7 @@ export const fieldTagTypes: Record<number, FieldTypeName> = {
   305: 'ASCII',
   306: 'ASCII',
   315: 'ASCII',
+  320: 'SHORT',
   322: 'SHORT',
   323: 'SHORT',
   324: 'LONG',
@@ -347,7 +349,9 @@ export const fieldTagTypes: Record<number, FieldTypeName> = {
   34735: 'SHORT',
   34736: 'DOUBLE',
   34737: 'ASCII',
+  42112: 'ASCII',
   42113: 'ASCII',
+  50844: 'DOUBLE',
 };
 
 export const photometricInterpretations = {

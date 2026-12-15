@@ -10,10 +10,12 @@ import {
   BlockedSource,
   fromArrayBuffer,
   fromBlob,
+  fromUrl,
   fromUrls,
   GeoTIFF,
   type GeotiffWriterMetadata,
   globals,
+  MultiGeoTIFF,
   makeFetchSource,
   makeFileSource,
   Pool,
@@ -24,7 +26,7 @@ import {
   type TypedArrayWithDimensions,
   writeArrayBuffer,
 } from '../src/geotiffany.js';
-import { chunk, range, toArray, toArrayRecursively } from '../src/utils.js';
+import { AbortError, chunk, range, toArray, toArrayRecursively } from '../src/utils.js';
 import { type StaticRangeServer, startStaticRangeServer } from './helpers/server.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -147,12 +149,15 @@ function getMockMetaData(height: number, width: number): GeotiffWriterMetadata {
 
 describe('writeTypedArrays', () => {
   const dataLength = 256 * 256;
-  const numBytesInIfd = 1000;
 
   const variousDataTypeExamples: Array<number[] | TypedArray> = [
     generateTestDataArray(0, 255, dataLength, true),
+    new Int8Array(generateTestDataArray(-128, 127, dataLength, true)),
     new Uint8Array(generateTestDataArray(0, 255, dataLength, true)),
+    new Uint8ClampedArray(generateTestDataArray(0, 255, dataLength, true)),
+    new Int16Array(generateTestDataArray(-32768, 32767, dataLength, true)),
     new Uint16Array(generateTestDataArray(0, 65535, dataLength, true)),
+    new Int32Array(generateTestDataArray(-2147483648, 2147483647, dataLength, true)),
     new Uint32Array(generateTestDataArray(0, 4294967295, dataLength, true)),
     new Float16Array(generateTestDataArray(-1000, 1000, dataLength, false)),
     new Float32Array(generateTestDataArray(-3.4e38, 3.4e38, dataLength, false)),
@@ -171,11 +176,15 @@ describe('writeTypedArrays', () => {
     it(`should write ${dataType}`, async () => {
       const metadata: GeotiffWriterMetadata = { height, width };
       const newGeoTiffAsBinaryData = writeArrayBuffer(originalValues, metadata);
-      const expectedSizeInBytes = bytesPerElement * dataLength + numBytesInIfd;
-      expect(newGeoTiffAsBinaryData.byteLength).toBe(expectedSizeInBytes);
 
       const newGeoTiff = await fromArrayBuffer(newGeoTiffAsBinaryData);
       const image = await newGeoTiff.getImage();
+      const [stripOffset] = toArray(
+        (await image.fileDirectory.loadValue('StripOffsets')) as ArrayLike<number>,
+      );
+      expect(stripOffset % 2).toBe(0);
+      expect(newGeoTiffAsBinaryData.byteLength).toBe(bytesPerElement * dataLength + stripOffset);
+
       const newValues = await image.readRasters();
       const valueArray = (toArrayRecursively(newValues) as unknown[])[0];
       expect(valueArray).toEqual(Array.from(originalValues as ArrayLike<number>));
@@ -194,11 +203,17 @@ describe('writeTypedArrays', () => {
         SamplesPerPixel: 2,
       };
       const newGeoTiffAsBinaryData = writeArrayBuffer(interleavedValues, metadata);
-      const expectedSizeInBytes = bytesPerElement * interleavedValues.length + numBytesInIfd;
-      expect(newGeoTiffAsBinaryData.byteLength).toBe(expectedSizeInBytes);
 
       const newGeoTiff = await fromArrayBuffer(newGeoTiffAsBinaryData);
       const image = await newGeoTiff.getImage();
+      const [stripOffset] = toArray(
+        (await image.fileDirectory.loadValue('StripOffsets')) as ArrayLike<number>,
+      );
+      expect(stripOffset % 2).toBe(0);
+      expect(newGeoTiffAsBinaryData.byteLength).toBe(
+        bytesPerElement * interleavedValues.length + stripOffset,
+      );
+
       const newValues = await image.readRasters({ interleave: true });
 
       expect(toArrayRecursively(newValues)).toEqual(Array.from(interleavedValues));
@@ -1319,21 +1334,20 @@ describe('writeTests', () => {
     expect(fileDirectory.getValue('GeoAsciiParams')).toBe('WGS 84');
     expect(fileDirectory.getValue('ImageLength')).toBe(3);
     expect(fileDirectory.getValue('ImageWidth')).toBe(3);
-    expect(normalize(fileDirectory.getValue('ModelPixelScale'))).toBe(
-      normalize(metadata.ModelPixelScale),
-    );
+    expect(normalize(fileDirectory.getValue('ModelPixelScale'))).toBe(normalize([120, 60, 0]));
     expect(normalize(fileDirectory.getValue('ModelTiepoint'))).toBe(
-      normalize(metadata.ModelTiepoint),
+      normalize([0, 0, 0, -180, 90, 0]),
     );
     expect(fileDirectory.getValue('PhotometricInterpretation')).toBe(1);
     expect(fileDirectory.getValue('PlanarConfiguration')).toBe(1);
-    expect(normalize(fileDirectory.getValue('StripOffsets'))).toBe('[1000]');
+    const stripOffsets = toArray(fileDirectory.getValue('StripOffsets') as ArrayLike<number>);
+    expect(stripOffsets).toHaveLength(1);
+    expect(stripOffsets[0]).toBeGreaterThan(8);
+    expect(stripOffsets[0] % 2).toBe(0);
     expect(normalize(fileDirectory.getValue('SampleFormat'))).toBe(normalize([1]));
     expect(fileDirectory.getValue('SamplesPerPixel')).toBe(1);
     expect(normalize(fileDirectory.getValue('RowsPerStrip'))).toBe(normalize(3));
-    expect(normalize(fileDirectory.getValue('StripByteCounts'))).toBe(
-      normalize(metadata.StripByteCounts),
-    );
+    expect(normalize(fileDirectory.getValue('StripByteCounts'))).toBe(normalize([9 * 8]));
   });
 
   it('should write rgb data with sensible defaults', async () => {
@@ -1371,7 +1385,9 @@ describe('writeTests', () => {
     expect(normalize(chunk(newValues[2], 3))).toBe(normalize(originalBlue));
 
     const { fileDirectory } = image;
-    expect(normalize(fileDirectory.getValue('StripOffsets'))).toBe('[1000]');
+    const stripOffsets = toArray(fileDirectory.getValue('StripOffsets') as ArrayLike<number>);
+    expect(stripOffsets).toHaveLength(1);
+    expect(stripOffsets[0] + 27).toBe(newGeoTiffAsBinaryData.byteLength);
     expect(toArray(fileDirectory.getValue('StripByteCounts') as ArrayLike<number>).toString()).toBe(
       '27',
     );
@@ -1484,7 +1500,9 @@ describe('writeTests', () => {
     expect(normalize(chunk(newValues[0], 3))).toBe(normalize(originalRed));
     expect(normalize(chunk(newValues[1], 3))).toBe(normalize(originalGreen));
     expect(normalize(chunk(newValues[2], 3))).toBe(normalize(originalBlue));
-    expect(normalize(image.fileDirectory.getValue('StripOffsets'))).toBe('[1000,1009,1018]');
+    const stripOffsets = toArray(image.fileDirectory.getValue('StripOffsets') as ArrayLike<number>);
+    expect(stripOffsets).toHaveLength(3);
+    expect(stripOffsets.map((o) => o - stripOffsets[0])).toEqual([0, 9, 18]);
   });
 
   it('should write tiled INTERLEAVED rgb data', async () => {
@@ -1526,7 +1544,9 @@ describe('writeTests', () => {
     expect(normalize(chunk(newValues[0], 3))).toBe(normalize(originalRed));
     expect(normalize(chunk(newValues[1], 3))).toBe(normalize(originalGreen));
     expect(normalize(chunk(newValues[2], 3))).toBe(normalize(originalBlue));
-    expect(normalize(image.fileDirectory.getValue('TileOffsets'))).toBe('[1000,1012,1024,1036]');
+    const tileOffsets = toArray(image.fileDirectory.getValue('TileOffsets') as ArrayLike<number>);
+    expect(tileOffsets).toHaveLength(4);
+    expect(tileOffsets.map((o) => o - tileOffsets[0])).toEqual([0, 12, 24, 36]);
     expect(image.fileDirectory.getValue('RowsPerStrip')).toBeUndefined();
   });
 
@@ -1569,7 +1589,9 @@ describe('writeTests', () => {
     expect(normalize(chunk(newValues[0], 3))).toBe(normalize(originalRed));
     expect(normalize(chunk(newValues[1], 3))).toBe(normalize(originalGreen));
     expect(normalize(chunk(newValues[2], 3))).toBe(normalize(originalBlue));
-    expect(normalize(image.fileDirectory.getValue('TileOffsets'))).toBe('[1000,1096,1192,1288]');
+    const tileOffsets = toArray(image.fileDirectory.getValue('TileOffsets') as ArrayLike<number>);
+    expect(tileOffsets).toHaveLength(4);
+    expect(tileOffsets.map((o) => o - tileOffsets[0])).toEqual([0, 96, 192, 288]);
   });
 
   it('should write tiled PLANAR rgb data', async () => {
@@ -1611,24 +1633,62 @@ describe('writeTests', () => {
     expect(normalize(chunk(newValues[0], 3))).toBe(normalize(originalRed));
     expect(normalize(chunk(newValues[1], 3))).toBe(normalize(originalGreen));
     expect(normalize(chunk(newValues[2], 3))).toBe(normalize(originalBlue));
-    expect(normalize(image.fileDirectory.getValue('TileOffsets'))).toBe(
-      '[1000,1004,1008,1012,1016,1020,1024,1028,1032,1036,1040,1044]',
+    const tileOffsets = toArray(image.fileDirectory.getValue('TileOffsets') as ArrayLike<number>);
+    expect(tileOffsets).toHaveLength(12);
+    expect(tileOffsets.map((o) => o - tileOffsets[0])).toEqual([
+      0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44,
+    ]);
+  });
+
+  it('should write IFDs larger than 1000 bytes (dynamic IFD sizing)', async () => {
+    const longMetadataXml = `<GDALMetadata><Item name="LONG">${'x'.repeat(1500)}</Item></GDALMetadata>`;
+    const pixels = new Uint16Array([10, 20, 30, 40]);
+    const buf = writeArrayBuffer(pixels, {
+      height: 2,
+      width: 2,
+      GDAL_METADATA: longMetadataXml,
+    });
+    const tiff = await fromArrayBuffer(buf);
+    const image = await tiff.getImage();
+    const [stripOffset] = toArray(
+      (await image.fileDirectory.loadValue('StripOffsets')) as ArrayLike<number>,
+    );
+    expect(stripOffset).toBeGreaterThan(1500);
+    expect(stripOffset + pixels.byteLength).toBe(buf.byteLength);
+    expect(await image.fileDirectory.loadValue('GDAL_METADATA')).toBe(longMetadataXml);
+    const [band] = await image.readRasters();
+    expect(Array.from(band as Uint16Array)).toEqual([10, 20, 30, 40]);
+  });
+
+  it('should preserve caller-supplied ModelTiepoint and not mutate caller metadata', async () => {
+    const customTiepoint = [0, 0, 0, 10, 50, 0];
+    const metadata: GeotiffWriterMetadata = {
+      height: 2,
+      width: 2,
+      ModelTiepoint: customTiepoint,
+      ModelPixelScale: [0.5, 0.5, 0],
+    };
+    const snapshot = structuredClone(metadata);
+
+    const buf = writeArrayBuffer(new Uint8Array([1, 2, 3, 4]), metadata);
+    expect(metadata).toEqual(snapshot);
+
+    const tiff = await fromArrayBuffer(buf);
+    const image = await tiff.getImage();
+    expect(Array.from(image.fileDirectory.getValue('ModelTiepoint') as Float64Array)).toEqual(
+      customTiepoint,
     );
   });
 
-  it('should throw an error if trying to write an IFD with > 1000 bytes', () => {
-    const tiled = new Uint8Array(48);
-    const metadata: GeotiffWriterMetadata = {
-      height: 3,
-      width: 3,
-      TileByteCounts: new Array(1000).fill(1),
-      TileWidth: 2,
-      TileLength: 2,
-      SamplesPerPixel: 3,
-    };
-    expect(() => writeArrayBuffer(tiled, metadata)).toThrow(
-      /Writing of IFDs with more than 1000 bytes is not supported/,
-    );
+  it('should write ASCII string arrays with NUL terminators', async () => {
+    const buf = writeArrayBuffer(new Uint8Array([1, 2, 3, 4]), {
+      height: 2,
+      width: 2,
+      GeoAsciiParams: ['WGS 84', 'Custom'],
+    });
+    const tiff = await fromArrayBuffer(buf);
+    const image = await tiff.getImage();
+    expect(image.fileDirectory.getValue('GeoAsciiParams')).toBe('WGS 84\u0000Custom');
   });
 });
 
@@ -1757,5 +1817,245 @@ describe('BlockedSource Test', () => {
     }
     expect(error).toBeInstanceOf(AggregateError);
     expect((error as AggregateError).message).toBe('Request failed: Error fetching data: HTTP 404');
+  });
+
+  it('coalesces overlapping concurrent fetches into one range request', async () => {
+    let fetchCalls = 0;
+    const rawData = new Uint8Array([10, 11, 12, 13, 14, 15]);
+    const countingSource = new (class extends BaseSource {
+      override async fetchSlice(slice: { offset: bigint; length: number }): Promise<SliceWithData> {
+        fetchCalls++;
+        const start = Number(slice.offset);
+        const end = Math.min(start + slice.length, rawData.byteLength);
+        return {
+          data: rawData.slice(start, end).buffer,
+          offset: slice.offset,
+          length: end - start,
+        };
+      }
+    })();
+
+    const blockedSource = new BlockedSource(countingSource, { blockSize: 2 });
+    const [r1, r2] = await Promise.all([
+      blockedSource.fetch([{ offset: 0n, length: 4 }]),
+      blockedSource.fetch([{ offset: 2n, length: 4 }]),
+    ]);
+
+    expect(fetchCalls).toBe(1);
+    expect(Array.from(new Uint8Array(r1[0]))).toEqual([10, 11, 12, 13]);
+    expect(Array.from(new Uint8Array(r2[0]))).toEqual([12, 13, 14, 15]);
+  });
+
+  it('ref-counts shared block aborts so one cancelled caller does not fail another', async () => {
+    let fetchCalls = 0;
+    let underlyingAborted = false;
+    const rawData = new Uint8Array([1, 2, 3, 4]);
+    let resolveFetch!: () => void;
+
+    const slowSource = new (class extends BaseSource {
+      override async fetchSlice(
+        slice: { offset: bigint; length: number },
+        signal?: AbortSignal,
+      ): Promise<SliceWithData> {
+        fetchCalls++;
+        return new Promise<SliceWithData>((resolve, reject) => {
+          signal?.addEventListener('abort', () => {
+            underlyingAborted = true;
+            reject(new AbortError('Underlying fetch aborted'));
+          });
+          resolveFetch = () => {
+            const start = Number(slice.offset);
+            const end = Math.min(start + slice.length, rawData.byteLength);
+            resolve({
+              data: rawData.slice(start, end).buffer,
+              offset: slice.offset,
+              length: end - start,
+            });
+          };
+        });
+      }
+    })();
+
+    const blockedSource = new BlockedSource(slowSource, { blockSize: 2 });
+    const c1 = new AbortController();
+    const p1 = blockedSource.fetch([{ offset: 0n, length: 4 }], c1.signal);
+    const p2 = blockedSource.fetch([{ offset: 0n, length: 4 }]);
+
+    // Wait for both callers to join the in-flight group
+    await new Promise((r) => setTimeout(r, 20));
+    expect(fetchCalls).toBe(1);
+
+    c1.abort();
+    await expect(p1).rejects.toThrow(/aborted/i);
+    expect(underlyingAborted).toBe(false);
+
+    resolveFetch();
+    const result2 = await p2;
+    expect(Array.from(new Uint8Array(result2[0]))).toEqual([1, 2, 3, 4]);
+    expect(fetchCalls).toBe(1);
+  });
+
+  it('aborts the underlying fetch once all waiters cancel', async () => {
+    let underlyingAborted = false;
+    const slowSource = new (class extends BaseSource {
+      override async fetchSlice(
+        _slice: { offset: bigint; length: number },
+        signal?: AbortSignal,
+      ): Promise<SliceWithData> {
+        return new Promise<SliceWithData>((_resolve, reject) => {
+          signal?.addEventListener('abort', () => {
+            underlyingAborted = true;
+            reject(new AbortError('Underlying fetch aborted'));
+          });
+        });
+      }
+    })();
+
+    const blockedSource = new BlockedSource(slowSource, { blockSize: 2 });
+    const c1 = new AbortController();
+    const c2 = new AbortController();
+    const p1 = blockedSource.fetch([{ offset: 0n, length: 2 }], c1.signal);
+    const p2 = blockedSource.fetch([{ offset: 0n, length: 2 }], c2.signal);
+
+    await new Promise((r) => setTimeout(r, 20));
+    c1.abort();
+    await expect(p1).rejects.toThrow(/aborted/i);
+    expect(underlyingAborted).toBe(false);
+
+    c2.abort();
+    await expect(p2).rejects.toThrow(/aborted/i);
+    expect(underlyingAborted).toBe(true);
+  });
+});
+
+describe('Caching, MultiGeoTIFF parsing, AbortSignal on IFD, and Mask overview filtering', () => {
+  it('caches GeoTIFFImage instances and decoded tiles when cache: true is passed', async () => {
+    const fileBuf = await readFile('test/data/deflate_predictor_tiled.tiff');
+    const rawArrayBuf = fileBuf.buffer.slice(
+      fileBuf.byteOffset,
+      fileBuf.byteOffset + fileBuf.byteLength,
+    );
+    let fetchCount = 0;
+    const countingSource = new (class extends BaseSource {
+      override async fetch(
+        slices: readonly { offset: bigint; length: number }[],
+      ): Promise<ArrayBuffer[]> {
+        fetchCount++;
+        return slices.map((s) => {
+          const start = Number(s.offset);
+          return rawArrayBuf.slice(start, start + s.length);
+        });
+      }
+    })();
+
+    const tiff = await GeoTIFF.fromSource(countingSource, { cache: true });
+    const img1 = await tiff.getImage(0);
+    const img2 = await tiff.getImage(0);
+    expect(img1).toBe(img2);
+
+    const r1 = await img1.readRasters({ window: [0, 0, 16, 16] });
+    const fetchesAfterFirstRead = fetchCount;
+    const r2 = await (await tiff.getImage(0)).readRasters({ window: [0, 0, 16, 16] });
+    expect(fetchCount).toBe(fetchesAfterFirstRead);
+    expect(r2).toEqual(r1);
+  });
+
+  it('forwards cache: true through fromUrl and fromUrls', async () => {
+    const tiff = await fromUrl(`${staticServer.baseUrl}/data/cog.tiff`, { cache: true });
+    expect(tiff.cache).toBe(true);
+    expect(await tiff.getImage(0)).toBe(await tiff.getImage(0));
+
+    const multi = await fromUrls(
+      `${staticServer.baseUrl}/data/overviews_external.tiff`,
+      [`${staticServer.baseUrl}/data/overviews_external.tiff.ovr`],
+      { cache: true },
+    );
+    expect(multi.mainFile.cache).toBe(true);
+    expect(multi.overviewFiles[0].cache).toBe(true);
+    expect(await multi.getImage(0)).toBe(await multi.getImage(0));
+    expect(await multi.getImage(1)).toBe(await multi.getImage(1));
+  });
+
+  it('does not re-parse IFDs on repeated MultiGeoTIFF.getImage() calls', async () => {
+    const mainBuf = await readFile('test/data/overviews_external.tiff');
+    const ovrBuf = await readFile('test/data/overviews_external.tiff.ovr');
+    const main = await fromArrayBuffer(
+      mainBuf.buffer.slice(mainBuf.byteOffset, mainBuf.byteOffset + mainBuf.byteLength),
+    );
+    const ovr = await fromArrayBuffer(
+      ovrBuf.buffer.slice(ovrBuf.byteOffset, ovrBuf.byteOffset + ovrBuf.byteLength),
+    );
+
+    let parseCalls = 0;
+    const origMainParse = main.parser.parseFileDirectoryAt.bind(main.parser);
+    main.parser.parseFileDirectoryAt = (...args) => {
+      parseCalls++;
+      return origMainParse(...args);
+    };
+    const origOvrParse = ovr.parser.parseFileDirectoryAt.bind(ovr.parser);
+    ovr.parser.parseFileDirectoryAt = (...args) => {
+      parseCalls++;
+      return origOvrParse(...args);
+    };
+
+    const multi = new MultiGeoTIFF(main, [ovr]);
+    await multi.getImage(0);
+    const callsAfterFirst = parseCalls;
+    await multi.getImage(1);
+    await multi.getImage(2);
+    await multi.getImage(0);
+    expect(parseCalls).toBe(callsAfterFirst);
+  });
+
+  it('propagates AbortSignal to getImage/requestIFD and allows subsequent retries', async () => {
+    const fileBuf = await readFile('test/data/stripped.tiff');
+    const rawArrayBuf = fileBuf.buffer.slice(
+      fileBuf.byteOffset,
+      fileBuf.byteOffset + fileBuf.byteLength,
+    );
+    const abortAwareSource = new (class extends BaseSource {
+      override async fetch(
+        slices: readonly { offset: bigint; length: number }[],
+        signal?: AbortSignal,
+      ): Promise<ArrayBuffer[]> {
+        if (signal?.aborted) {
+          throw new AbortError('Request aborted');
+        }
+        return slices.map((s) => {
+          const start = Number(s.offset);
+          return rawArrayBuf.slice(start, start + s.length);
+        });
+      }
+    })();
+
+    const tiff = await GeoTIFF.fromSource(abortAwareSource);
+    const controller = new AbortController();
+    controller.abort();
+
+    await expect(tiff.getImage(0, controller.signal)).rejects.toThrow(/aborted/i);
+    // Subsequent non-aborted request should succeed cleanly
+    const image = await tiff.getImage(0);
+    expect(image.getWidth()).toBe(539);
+  });
+
+  it('excludes transparency masks (NewSubfileType & 4) from overview selection in readRasters', async () => {
+    const baseBuf = writeArrayBuffer(new Uint8Array([10, 20, 30, 40]), {
+      width: 2,
+      height: 2,
+    });
+    const maskBuf = writeArrayBuffer(new Uint8Array([255]), {
+      width: 1,
+      height: 1,
+    });
+    const baseTiff = await fromArrayBuffer(baseBuf);
+    const maskTiff = await fromArrayBuffer(maskBuf);
+    // Tag mask image as reduced-resolution transparency mask (NewSubfileType = 5 = 1 | 4)
+    const maskIfd = await maskTiff.requestIFD(0);
+    maskIfd.actualizedFields.set(254, 5);
+
+    const multi = new MultiGeoTIFF(baseTiff, [maskTiff]);
+    const rasters = await multi.readRasters({ width: 1, height: 1 });
+    // Should resample from the full-res base image (values 10..40), not pick the 255 mask
+    expect((rasters[0] as Uint8Array)[0]).not.toBe(255);
   });
 });

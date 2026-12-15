@@ -249,9 +249,9 @@ class DeferredArray {
   readonly bigTiff: boolean;
   readonly fieldType: FieldType;
   readonly length: number;
-  readonly data: TypedArray;
   readonly itemSize: number;
-  private readonly maskBitmap: Uint8Array;
+  private fullData: TypedArray | null;
+  private readonly sparseValues: Map<number, number | bigint>;
   private readonly fetchIndexPromises: Map<number, Promise<number | bigint>>;
   private fullFetchPromise: Promise<TypedArray> | null;
 
@@ -269,96 +269,117 @@ class DeferredArray {
     this.bigTiff = bigTiff;
     this.fieldType = fieldType;
     this.length = length;
-    this.data = getArrayForSamples(fieldType, length);
     this.itemSize = getFieldTypeSize(fieldType);
-    this.maskBitmap = new Uint8Array(Math.ceil(length / 8));
+    this.fullData = null;
+    this.sparseValues = new Map();
     this.fetchIndexPromises = new Map();
     this.fullFetchPromise = null;
   }
 
-  async loadAll(): Promise<TypedArray> {
+  async loadAll(signal?: AbortSignal): Promise<TypedArray> {
+    if (this.fullData) {
+      return this.fullData;
+    }
     if (!this.fullFetchPromise) {
       this.fullFetchPromise = this.source
-        .fetch([
-          {
-            offset: this.arrayOffset,
-            length: this.itemSize * this.length,
+        .fetch(
+          [
+            {
+              offset: this.arrayOffset,
+              length: this.itemSize * this.length,
+            },
+          ],
+          signal,
+        )
+        .then(
+          (data) => {
+            const dv = new DataView(data[0]);
+            const out = getArrayForSamples(this.fieldType, this.length);
+            const result = getValuesLocal(
+              out,
+              dv,
+              this.littleEndian,
+              this.fieldType,
+              this.length,
+              0,
+              true,
+            );
+            this.fullData = result;
+            this.sparseValues.clear();
+            this.fetchIndexPromises.clear();
+            return result;
           },
-        ])
-        .then((data) => {
-          const dv = new DataView(data[0]);
-          const result = getValuesLocal(
-            this.data,
-            dv,
-            this.littleEndian,
-            this.fieldType,
-            this.length,
-            0,
-            true,
-          );
-
-          this.maskBitmap.fill(0xff);
-          this.fetchIndexPromises.clear();
-          return result;
-        });
+          (error) => {
+            this.fullFetchPromise = null;
+            throw error;
+          },
+        );
     }
     return this.fullFetchPromise;
   }
 
-  async get(index: number): Promise<number | bigint> {
-    if (index < 0 || index >= this.data.length) {
-      throw new RangeError(`Index ${index} out of bounds for length ${this.data.length}`);
+  async get(index: number, signal?: AbortSignal): Promise<number | bigint> {
+    if (index < 0 || index >= this.length) {
+      throw new RangeError(`Index ${index} out of bounds for length ${this.length}`);
     }
 
-    const byteIndex = Math.floor(index / 8);
-    const bitMask = 1 << (index % 8);
-    const offset = this.arrayOffset + BigInt(index) * BigInt(this.itemSize);
+    if (this.fullData) {
+      return this.fullData[index];
+    }
 
-    if ((this.maskBitmap[byteIndex] & bitMask) === 0) {
-      let fetchPromise = this.fetchIndexPromises.get(index);
-      if (!fetchPromise) {
-        fetchPromise = this.source
-          .fetch([
+    const cached = this.sparseValues.get(index);
+    if (cached !== undefined) {
+      return cached;
+    }
+
+    let fetchPromise = this.fetchIndexPromises.get(index);
+    if (!fetchPromise) {
+      const offset = this.arrayOffset + BigInt(index) * BigInt(this.itemSize);
+      fetchPromise = this.source
+        .fetch(
+          [
             {
               offset,
               length: this.itemSize,
             },
-          ])
-          .then((data) => {
+          ],
+          signal,
+        )
+        .then(
+          (data) => {
             const value = readSingleValueLocal(
               new DataView(data[0]),
               this.fieldType,
               0,
               this.littleEndian,
             );
-
-            if (this.data instanceof BigUint64Array || this.data instanceof BigInt64Array) {
-              this.data[index] = value as bigint;
-            } else {
-              this.data[index] = value as number;
+            if (!this.fullData) {
+              this.sparseValues.set(index, value);
             }
-            this.maskBitmap[byteIndex] |= bitMask;
             this.fetchIndexPromises.delete(index);
             return value;
-          });
-        this.fetchIndexPromises.set(index, fetchPromise);
-      }
-      return fetchPromise;
+          },
+          (error) => {
+            this.fetchIndexPromises.delete(index);
+            throw error;
+          },
+        );
+      this.fetchIndexPromises.set(index, fetchPromise);
     }
-    return this.data[index];
+    return fetchPromise;
   }
 }
 
 export class ImageFileDirectory {
   readonly actualizedFields: Map<number, unknown>;
-  readonly deferredFields: Map<number, () => Promise<unknown>>;
+  readonly deferredFields: Map<number, (signal?: AbortSignal) => Promise<unknown>>;
   private readonly deferredFieldsBeingResolved: Map<number, Promise<unknown>>;
   readonly deferredArrays: Map<number, DeferredArray>;
   readonly nextIFDByteOffset: bigint;
 
   constructor(
     actualizedFields: Map<number, unknown>,
-    deferredFields: Map<number, () => Promise<unknown>>,
+    deferredFields: Map<number, (signal?: AbortSignal) => Promise<unknown>>,
     deferredArrays: Map<number, DeferredArray>,
     nextIFDByteOffset: bigint,
   ) {
@@ -401,10 +422,13 @@ export class ImageFileDirectory {
   }
 
   // biome-ignore lint/suspicious/noExplicitAny: dynamic TIFF tag value dispatch
-  async loadValue<T extends TagName = any>(tagIdentifier: T): Promise<TagValue<T> | undefined>;
+  async loadValue<T extends TagName = any>(
+    tagIdentifier: T,
+    signal?: AbortSignal,
+  ): Promise<TagValue<T> | undefined>;
   // biome-ignore lint/suspicious/noExplicitAny: dynamic TIFF tag value dispatch
-  async loadValue(tagIdentifier: number | string): Promise<any>;
-  async loadValue(tagIdentifier: number | string): Promise<unknown> {
+  async loadValue(tagIdentifier: number | string, signal?: AbortSignal): Promise<any>;
+  async loadValue(tagIdentifier: number | string, signal?: AbortSignal): Promise<unknown> {
     const tag = resolveTag(tagIdentifier);
     if (this.actualizedFields.has(tag)) {
       return this.actualizedFields.get(tag);
@@ -419,9 +443,14 @@ export class ImageFileDirectory {
 
       const valuePromise = (async () => {
         try {
-          const value = await loaderFn();
+          const value = await loaderFn(signal);
           this.actualizedFields.set(tag, value);
           return value;
+        } catch (error) {
+          if (error instanceof Error && error.name === 'AbortError') {
+            this.deferredFields.set(tag, loaderFn);
+          }
+          throw error;
         } finally {
           this.deferredFieldsBeingResolved.delete(tag);
         }
@@ -433,7 +462,7 @@ export class ImageFileDirectory {
 
     const deferredArray = this.deferredArrays.get(tag);
     if (deferredArray) {
-      return deferredArray.loadAll();
+      return deferredArray.loadAll(signal);
     }
 
     return undefined;
@@ -442,6 +471,7 @@ export class ImageFileDirectory {
   async loadValueIndexed(
     tagIdentifier: number | string,
     index: number,
+    signal?: AbortSignal,
   ): Promise<number | string | bigint | undefined> {
     const tag = resolveTag(tagIdentifier);
     if (this.actualizedFields.has(tag)) {
@@ -450,10 +480,10 @@ export class ImageFileDirectory {
     }
     const deferredArray = this.deferredArrays.get(tag);
     if (deferredArray) {
-      return deferredArray.get(index);
+      return deferredArray.get(index, signal);
     }
     if (this.hasTag(tag)) {
-      const value = await this.loadValue(tag);
+      const value = await this.loadValue(tag, signal);
       if (value && typeof value !== 'number' && typeof value !== 'bigint') {
         return (value as ArrayLike<number | string | bigint>)[index];
       }
@@ -520,19 +550,29 @@ export class ImageFileDirectoryParser {
     this.eager = eager;
   }
 
-  async getSlice(offset: bigint | number, length?: number): Promise<DataSlice> {
+  async getSlice(
+    offset: bigint | number,
+    length?: number,
+    signal?: AbortSignal,
+  ): Promise<DataSlice> {
     const startOffset = toBigInt(offset);
     const fallbackLength = this.bigTiff ? 4048 : 1024;
-    const buffers = await this.source.fetch([
-      {
-        offset: startOffset,
-        length: length !== undefined ? length : fallbackLength,
-      },
-    ]);
+    const buffers = await this.source.fetch(
+      [
+        {
+          offset: startOffset,
+          length: length !== undefined ? length : fallbackLength,
+        },
+      ],
+      signal,
+    );
     return new DataSlice(buffers[0], startOffset, this.littleEndian, this.bigTiff);
   }
 
-  async parseFileDirectoryAt(offset: bigint | number): Promise<ImageFileDirectory> {
+  async parseFileDirectoryAt(
+    offset: bigint | number,
+    signal?: AbortSignal,
+  ): Promise<ImageFileDirectory> {
     const startOffset = toBigInt(offset);
     const entrySize = this.bigTiff ? 20 : 12;
     const offsetSize = this.bigTiff ? 8 : 2;
@@ -540,18 +580,18 @@ export class ImageFileDirectoryParser {
     const valueOffsetDelta = this.bigTiff ? 12 : 8;
     const littleEndian = this.littleEndian;
 
-    let dataSlice = await this.getSlice(startOffset);
+    let dataSlice = await this.getSlice(startOffset, undefined, signal);
     const numDirEntries = this.bigTiff
       ? safeNumber(dataSlice.readUint64(startOffset))
       : dataSlice.readUint16(startOffset);
 
     const byteSize = numDirEntries * (entrySize + (this.bigTiff ? 16 : 6));
     if (!dataSlice.covers(startOffset, byteSize)) {
-      dataSlice = await this.getSlice(startOffset, byteSize);
+      dataSlice = await this.getSlice(startOffset, byteSize, signal);
     }
 
     const actualizedFields = new Map<number, unknown>();
-    const deferredFields = new Map<number, () => Promise<unknown>>();
+    const deferredFields = new Map<number, (signal?: AbortSignal) => Promise<unknown>>();
     const deferredArrays = new Map<number, DeferredArray>();
 
     const dv = dataSlice.dataView;
@@ -568,7 +608,7 @@ export class ImageFileDirectoryParser {
         : dv.getUint32(localPos + 4, littleEndian);
 
       let fieldValues: unknown = null;
-      let deferredFieldValues: (() => Promise<unknown>) | null = null;
+      let deferredFieldValues: ((signal?: AbortSignal) => Promise<unknown>) | null = null;
       let deferredArray: DeferredArray | null = null;
 
       const fieldTypeLength = getFieldTypeSize(fieldType);
@@ -604,7 +644,7 @@ export class ImageFileDirectoryParser {
             isArray,
           );
         } else if (eager) {
-          const fieldDataSlice = await this.getSlice(actualOffset, length);
+          const fieldDataSlice = await this.getSlice(actualOffset, length, signal);
           fieldValues = getValuesLocal(
             null,
             fieldDataSlice.dataView,
@@ -624,8 +664,8 @@ export class ImageFileDirectoryParser {
             typeCount,
           );
         } else {
-          deferredFieldValues = async () => {
-            const fieldDataSlice = await this.getSlice(actualOffset, length);
+          deferredFieldValues = async (loadSignal?: AbortSignal) => {
+            const fieldDataSlice = await this.getSlice(actualOffset, length, loadSignal);
             return getValuesLocal(
               null,
               fieldDataSlice.dataView,

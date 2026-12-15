@@ -165,9 +165,13 @@ export const typeMap = {
   Float64Array,
   Float32Array,
   Float16Array,
+  Int32Array,
   Uint32Array,
+  Int16Array,
   Uint16Array,
+  Int8Array,
   Uint8Array,
+  Uint8ClampedArray,
   BigUint64Array,
   BigInt64Array,
 };

@@ -37,7 +37,7 @@ import type {
   TypedArray,
   TypedArrayWithDimensions,
 } from './types.js';
-import { toBigInt } from './utils.js';
+import { AbortError, toBigInt } from './utils.js';
 import type { DecoderWorker, WorkerFactory, WorkerLike } from './worker/types.js';
 import { type GeotiffWriterMetadata, writeGeotiff } from './writer.js';
 
@@ -119,11 +119,11 @@ export interface ReadRastersWindowOptions {
 export type GeoTIFFReadRastersOptions = ReadRastersOptions & ReadRastersWindowOptions;
 
 class GeoTIFFBase {
-  async getImage(_index = 0): Promise<GeoTIFFImage> {
+  async getImage(_index = 0, _signal?: AbortSignal): Promise<GeoTIFFImage> {
     throw new Error('Not implemented');
   }
 
-  async getImageCount(): Promise<number> {
+  async getImageCount(_signal?: AbortSignal): Promise<number> {
     throw new Error('Not implemented');
   }
 
@@ -138,12 +138,12 @@ class GeoTIFFBase {
   ): Promise<ReadRasterResult>;
   readRasters(options?: GeoTIFFReadRastersOptions): Promise<TypedArrayArrayWithDimensions>;
   async readRasters(options: GeoTIFFReadRastersOptions = {}): Promise<ReadRasterResult> {
-    const { window: imageWindow, width, height } = options;
+    const { window: imageWindow, width, height, signal } = options;
     let { resX, resY, bbox } = options;
 
-    const firstImage = await this.getImage();
+    const firstImage = await this.getImage(0, signal);
     let usedImage = firstImage;
-    const imageCount = await this.getImageCount();
+    const imageCount = await this.getImageCount(signal);
     const imgBBox = firstImage.getBoundingBox();
 
     if (imageWindow && bbox) {
@@ -182,10 +182,12 @@ class GeoTIFFBase {
     if (resX || resY) {
       const allImages: GeoTIFFImage[] = [];
       for (let i = 0; i < imageCount; ++i) {
-        const image = await this.getImage(i);
+        const image = await this.getImage(i, signal);
         const subfileType = image.fileDirectory.getValue('SubfileType');
         const newSubfileType = image.fileDirectory.getValue('NewSubfileType');
-        if (i === 0 || subfileType === 2 || (Number(newSubfileType || 0) & 1) !== 0) {
+        const newSubfileTypeBits = Number(newSubfileType || 0);
+        const isMask = (newSubfileTypeBits & 4) !== 0;
+        if (i === 0 || (!isMask && (subfileType === 2 || (newSubfileTypeBits & 1) !== 0))) {
           allImages.push(image);
         }
       }
@@ -241,6 +243,7 @@ export class GeoTIFF extends GeoTIFFBase {
   readonly cache: boolean;
   readonly ifdRequests: Array<Promise<ImageFileDirectory> | undefined>;
   readonly visitedIFDOffsets: Set<bigint>;
+  private readonly imageCache: Map<number, GeoTIFFImage>;
   private ghostValues: Record<string, string> | null;
 
   constructor(
@@ -259,34 +262,51 @@ export class GeoTIFF extends GeoTIFFBase {
     this.cache = options.cache || false;
     this.ifdRequests = [];
     this.visitedIFDOffsets = new Set([this.firstIFDOffset]);
+    this.imageCache = new Map();
     this.ghostValues = null;
   }
 
-  async getSlice(offset: bigint | number, size?: number): Promise<DataSlice> {
+  async getSlice(offset: bigint | number, size?: number, signal?: AbortSignal): Promise<DataSlice> {
     const startOffset = toBigInt(offset);
     const fallbackSize = this.bigTiff ? 4048 : 1024;
-    const buffers = await this.source.fetch([
-      {
-        offset: startOffset,
-        length: size !== undefined ? size : fallbackSize,
-      },
-    ]);
+    const buffers = await this.source.fetch(
+      [
+        {
+          offset: startOffset,
+          length: size !== undefined ? size : fallbackSize,
+        },
+      ],
+      signal,
+    );
     return new DataSlice(buffers[0], startOffset, this.littleEndian, this.bigTiff);
   }
 
-  async requestIFD(index: number): Promise<ImageFileDirectory> {
+  async requestIFD(index: number, signal?: AbortSignal): Promise<ImageFileDirectory> {
+    if (signal?.aborted) {
+      throw new AbortError('Request aborted');
+    }
     const existing = this.ifdRequests[index];
     if (existing) {
       return existing;
     }
     if (index === 0) {
-      const req = this.parser.parseFileDirectoryAt(this.firstIFDOffset);
+      let req!: Promise<ImageFileDirectory>;
+      req = (async () => {
+        try {
+          return await this.parser.parseFileDirectoryAt(this.firstIFDOffset, signal);
+        } catch (err) {
+          if (this.ifdRequests[index] === req) {
+            this.ifdRequests[index] = undefined;
+          }
+          throw err;
+        }
+      })();
       this.ifdRequests[index] = req;
       return req;
     }
     if (!this.ifdRequests[index - 1]) {
       try {
-        this.ifdRequests[index - 1] = this.requestIFD(index - 1);
+        this.ifdRequests[index - 1] = this.requestIFD(index - 1, signal);
       } catch (e) {
         if (e instanceof GeoTIFFImageIndexError) {
           throw new GeoTIFFImageIndexError(index);
@@ -295,41 +315,67 @@ export class GeoTIFF extends GeoTIFFBase {
       }
     }
 
-    const req = (async () => {
-      const previousPromise = this.ifdRequests[index - 1];
-      if (!previousPromise) {
-        throw new Error('Previous IFD request missing');
+    let req!: Promise<ImageFileDirectory>;
+    req = (async () => {
+      let addedOffset: bigint | null = null;
+      try {
+        const previousPromise = this.ifdRequests[index - 1];
+        if (!previousPromise) {
+          throw new Error('Previous IFD request missing');
+        }
+        const previousIfd = await previousPromise;
+        const { nextIFDByteOffset } = previousIfd;
+        if (nextIFDByteOffset === 0n) {
+          throw new GeoTIFFImageIndexError(index);
+        }
+        if (this.visitedIFDOffsets.has(nextIFDByteOffset)) {
+          throw new Error(`Invalid TIFF: cyclic IFD chain at byte offset ${nextIFDByteOffset}`);
+        }
+        this.visitedIFDOffsets.add(nextIFDByteOffset);
+        addedOffset = nextIFDByteOffset;
+        return await this.parser.parseFileDirectoryAt(nextIFDByteOffset, signal);
+      } catch (err) {
+        if (addedOffset !== null) {
+          this.visitedIFDOffsets.delete(addedOffset);
+        }
+        if (!(err instanceof GeoTIFFImageIndexError) && this.ifdRequests[index] === req) {
+          this.ifdRequests[index] = undefined;
+        }
+        throw err;
       }
-      const previousIfd = await previousPromise;
-      const { nextIFDByteOffset } = previousIfd;
-      if (nextIFDByteOffset === 0n) {
-        throw new GeoTIFFImageIndexError(index);
-      }
-      if (this.visitedIFDOffsets.has(nextIFDByteOffset)) {
-        throw new Error(`Invalid TIFF: cyclic IFD chain at byte offset ${nextIFDByteOffset}`);
-      }
-      this.visitedIFDOffsets.add(nextIFDByteOffset);
-      return this.parser.parseFileDirectoryAt(nextIFDByteOffset);
     })();
     this.ifdRequests[index] = req;
     return req;
   }
 
-  override async getImage(index = 0): Promise<GeoTIFFImage> {
-    return new GeoTIFFImage(
-      await this.requestIFD(index),
+  override async getImage(index = 0, signal?: AbortSignal): Promise<GeoTIFFImage> {
+    if (signal?.aborted) {
+      throw new AbortError('Request aborted');
+    }
+    if (this.cache) {
+      const cached = this.imageCache.get(index);
+      if (cached) {
+        return cached;
+      }
+    }
+    const image = new GeoTIFFImage(
+      await this.requestIFD(index, signal),
       this.littleEndian,
       this.cache,
       this.source,
     );
+    if (this.cache) {
+      this.imageCache.set(index, image);
+    }
+    return image;
   }
 
-  override async getImageCount(): Promise<number> {
+  override async getImageCount(signal?: AbortSignal): Promise<number> {
     let index = 0;
     let hasNext = true;
     while (hasNext) {
       try {
-        await this.requestIFD(index);
+        await this.requestIFD(index, signal);
         ++index;
       } catch (e) {
         if (e instanceof GeoTIFFImageIndexError) {
@@ -437,33 +483,27 @@ export class MultiGeoTIFF extends GeoTIFFBase {
     this.imageFiles = [mainFile, ...overviewFiles];
   }
 
-  async parseFileDirectoriesPerFile(): Promise<ImageFileDirectory[]> {
+  async parseFileDirectoriesPerFile(signal?: AbortSignal): Promise<ImageFileDirectory[]> {
     const requests = [
-      this.mainFile.parser.parseFileDirectoryAt(this.mainFile.firstIFDOffset),
-      ...this.overviewFiles.map((file) => file.parser.parseFileDirectoryAt(file.firstIFDOffset)),
+      this.mainFile.requestIFD(0, signal),
+      ...this.overviewFiles.map((file) => file.requestIFD(0, signal)),
     ];
     this.fileDirectoriesPerFile = await Promise.all(requests);
     return this.fileDirectoriesPerFile;
   }
 
-  override async getImage(index = 0): Promise<GeoTIFFImage> {
-    await this.getImageCount();
+  override async getImage(index = 0, signal?: AbortSignal): Promise<GeoTIFFImage> {
+    await this.getImageCount(signal);
     if (!this.imageCounts) {
       throw new Error('Image counts not available');
     }
-    await this.parseFileDirectoriesPerFile();
     let visited = 0;
     let relativeIndex = 0;
     for (let i = 0; i < this.imageFiles.length; i++) {
       const imageFile = this.imageFiles[i];
       for (let ii = 0; ii < this.imageCounts[i]; ii++) {
         if (index === visited) {
-          return new GeoTIFFImage(
-            await imageFile.requestIFD(relativeIndex),
-            imageFile.littleEndian,
-            imageFile.cache,
-            imageFile.source,
-          );
+          return imageFile.getImage(relativeIndex, signal);
         }
         visited++;
         relativeIndex++;
@@ -474,13 +514,13 @@ export class MultiGeoTIFF extends GeoTIFFBase {
     throw new RangeError('Invalid image index');
   }
 
-  override async getImageCount(): Promise<number> {
+  override async getImageCount(signal?: AbortSignal): Promise<number> {
     if (this.imageCount !== null) {
       return this.imageCount;
     }
     const requests = [
-      this.mainFile.getImageCount(),
-      ...this.overviewFiles.map((file) => file.getImageCount()),
+      this.mainFile.getImageCount(signal),
+      ...this.overviewFiles.map((file) => file.getImageCount(signal)),
     ];
     this.imageCounts = await Promise.all(requests);
     this.imageCount = this.imageCounts.reduce((count, ifds) => count + ifds, 0);
@@ -490,20 +530,22 @@ export class MultiGeoTIFF extends GeoTIFFBase {
 
 export async function fromUrl(
   url: string,
-  options: SourceOptions = {},
+  options: SourceOptions & GeoTIFFOptions = {},
   signal?: AbortSignal,
 ): Promise<GeoTIFF> {
-  const remoteOptions = { blockSize: 65536, ...options };
-  return GeoTIFF.fromSource(makeRemoteSource(url, remoteOptions), undefined, signal);
+  const { cache, ...sourceOptions } = options;
+  const remoteOptions = { blockSize: 65536, ...sourceOptions };
+  return GeoTIFF.fromSource(makeRemoteSource(url, remoteOptions), { cache }, signal);
 }
 
 export async function fromCustomClient(
   client: BaseClient,
-  options: SourceOptions = {},
+  options: SourceOptions & GeoTIFFOptions = {},
   signal?: AbortSignal,
 ): Promise<GeoTIFF> {
-  const customOptions = { blockSize: 65536, ...options };
-  return GeoTIFF.fromSource(makeCustomSource(client, customOptions), undefined, signal);
+  const { cache, ...sourceOptions } = options;
+  const customOptions = { blockSize: 65536, ...sourceOptions };
+  return GeoTIFF.fromSource(makeCustomSource(client, customOptions), { cache }, signal);
 }
 
 export async function fromArrayBuffer(
@@ -524,18 +566,19 @@ export async function fromBlob(blob: Blob, signal?: AbortSignal): Promise<GeoTIF
 export async function fromUrls(
   mainUrl: string,
   overviewUrls: string[] = [],
-  options: SourceOptions = {},
+  options: SourceOptions & GeoTIFFOptions = {},
   signal?: AbortSignal,
 ): Promise<MultiGeoTIFF> {
-  const remoteOptions = { blockSize: 65536, ...options };
+  const { cache, ...sourceOptions } = options;
+  const remoteOptions = { blockSize: 65536, ...sourceOptions };
   const mainFile = await GeoTIFF.fromSource(
     makeRemoteSource(mainUrl, remoteOptions),
-    undefined,
+    { cache },
     signal,
   );
   const overviewFiles = await Promise.all(
     overviewUrls.map((url) =>
-      GeoTIFF.fromSource(makeRemoteSource(url, remoteOptions), undefined, signal),
+      GeoTIFF.fromSource(makeRemoteSource(url, remoteOptions), { cache }, signal),
     ),
   );
 

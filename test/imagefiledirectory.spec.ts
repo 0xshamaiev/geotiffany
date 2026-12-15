@@ -3,7 +3,7 @@ import { type FieldType, fieldTypes, registerTag } from '../src/globals.js';
 import { ImageFileDirectory, ImageFileDirectoryParser } from '../src/imagefiledirectory.js';
 import { BaseSource } from '../src/source/basesource.js';
 import type { Slice } from '../src/types.js';
-import { safeNumber } from '../src/utils.js';
+import { AbortError, safeNumber } from '../src/utils.js';
 
 let testTagCounter = 60000;
 
@@ -79,6 +79,53 @@ describe('DeferredArray (tested through IFD)', () => {
     expect(value1).toBe(100);
     expect(value2).toBe(600);
     expect(value3).toBe(1000);
+  });
+
+  it('does not eagerly allocate a full TypedArray for large deferred arrays on indexed access', async () => {
+    const testTag = testTagCounter++;
+    registerTag(testTag, `HugeDeferredArray${testTag}`, fieldTypes.LONG8, true);
+
+    // Classic TIFF IFD pointing to a 10,000,000-element LONG8 array (would be 80 MB if allocated eagerly)
+    const headerBuf = new ArrayBuffer(32);
+    const headerView = new DataView(headerBuf);
+    headerView.setUint16(0, 1, true);
+    headerView.setUint16(2, testTag, true);
+    headerView.setUint16(4, fieldTypes.LONG8, true);
+    headerView.setUint32(6, 10_000_000, true);
+    headerView.setUint32(10, 4096, true);
+    headerView.setUint32(14, 0, true);
+
+    const elementBuf = new ArrayBuffer(8);
+    new DataView(elementBuf).setBigUint64(0, 1234567890123n, true);
+
+    const sparseSource = new (class extends BaseSource {
+      override async fetch(ranges: readonly Slice[], signal?: AbortSignal): Promise<ArrayBuffer[]> {
+        if (signal?.aborted) {
+          throw new AbortError('Request aborted');
+        }
+        return ranges.map((r) => {
+          if (r.offset === 0n) {
+            return headerBuf.slice(0, r.length);
+          }
+          if (r.offset === 4096n + 9_999_999n * 8n && r.length === 8) {
+            return elementBuf.slice(0);
+          }
+          throw new Error(`Unexpected fetch offset ${r.offset}`);
+        });
+      }
+    })();
+
+    const parser = new ImageFileDirectoryParser(sparseSource, true, false, false);
+    const ifd = await parser.parseFileDirectoryAt(0n);
+
+    const controller = new AbortController();
+    controller.abort();
+    await expect(ifd.loadValueIndexed(testTag, 9_999_999, controller.signal)).rejects.toThrow(
+      AbortError,
+    );
+
+    const value = await ifd.loadValueIndexed(testTag, 9_999_999);
+    expect(value).toBe(1234567890123n);
   });
 
   it('should load all values at once', async () => {

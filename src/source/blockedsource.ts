@@ -1,6 +1,6 @@
 import QuickLRU from 'quick-lru';
-import type { Slice } from '../types.js';
-import { AbortError, safeNumber, wait, zip } from '../utils.js';
+import type { Slice, SliceWithData } from '../types.js';
+import { AbortError, safeNumber, wait } from '../utils.js';
 import { BaseSource } from './basesource.js';
 
 function minBigInt(a: bigint, b: bigint): bigint {
@@ -35,6 +35,18 @@ class BlockGroup implements Slice {
   }
 }
 
+interface InFlightGroup {
+  readonly blockIds: bigint[];
+  readonly controller: AbortController;
+  readonly promise: Promise<SliceWithData>;
+  waiters: number;
+}
+
+interface InFlightBlock {
+  readonly group: InFlightGroup;
+  readonly promise: Promise<Block>;
+}
+
 export interface BlockedSourceOptions {
   blockSize?: number;
   cacheSize?: number;
@@ -45,10 +57,8 @@ export class BlockedSource extends BaseSource {
   readonly blockSize: number;
   private readonly blockSizeBig: bigint;
   readonly blockCache: QuickLRU<bigint, Block>;
-  private readonly evictedBlocks: Map<bigint, Block>;
-  private readonly blockRequests: Map<bigint, Promise<void>>;
-  private readonly blockIdsToFetch: Set<bigint>;
-  private readonly abortedBlockIds: Set<bigint>;
+  private readonly inFlightBlocks: Map<bigint, InFlightBlock>;
+  private readonly pendingBlockWaiters: Map<bigint, number>;
 
   constructor(
     source: BaseSource,
@@ -58,171 +68,284 @@ export class BlockedSource extends BaseSource {
     this.source = source;
     this.blockSize = blockSize;
     this.blockSizeBig = BigInt(blockSize);
-
-    this.evictedBlocks = new Map();
-    this.blockCache = new QuickLRU<bigint, Block>({
-      maxSize: cacheSize,
-      onEviction: (blockId, block) => {
-        this.evictedBlocks.set(blockId, block);
-      },
-    });
-
-    this.blockRequests = new Map();
-    this.blockIdsToFetch = new Set();
-    this.abortedBlockIds = new Set();
+    this.blockCache = new QuickLRU<bigint, Block>({ maxSize: cacheSize });
+    this.inFlightBlocks = new Map();
+    this.pendingBlockWaiters = new Map();
   }
 
   override get fileSize(): bigint | null {
     return this.source.fileSize;
   }
 
-  override async fetch(slices: readonly Slice[], signal?: AbortSignal): Promise<ArrayBuffer[]> {
-    const blockRequests: Promise<void>[] = [];
-    const missingBlockIds: bigint[] = [];
-    const allBlockIds: bigint[] = [];
-    this.evictedBlocks.clear();
-
+  private collectBlockIds(slices: readonly Slice[]): Set<bigint> {
+    const blockIds = new Set<bigint>();
+    const { fileSize } = this;
     for (const { offset, length } of slices) {
       let top = offset + BigInt(length);
-
-      const { fileSize } = this;
       if (fileSize !== null) {
         top = minBigInt(top, fileSize);
       }
-
       const firstBlockOffset = (offset / this.blockSizeBig) * this.blockSizeBig;
-
       for (let current = firstBlockOffset; current < top; current += this.blockSizeBig) {
-        const blockId = current / this.blockSizeBig;
-        if (!this.blockCache.has(blockId) && !this.blockRequests.has(blockId)) {
-          this.blockIdsToFetch.add(blockId);
-          missingBlockIds.push(blockId);
-        }
-        const pending = this.blockRequests.get(blockId);
-        if (pending) {
-          blockRequests.push(pending);
-        }
-        allBlockIds.push(blockId);
+        blockIds.add(current / this.blockSizeBig);
       }
     }
+    return blockIds;
+  }
 
-    // allow additional block requests to accumulate
-    await wait();
-    this.fetchBlocks(signal);
-
-    // Gather all of the new requests that this fetch call is contributing to `fetch`.
-    const missingRequests: Promise<void>[] = [];
-    for (const blockId of missingBlockIds) {
-      const pending = this.blockRequests.get(blockId);
-      if (pending) {
-        missingRequests.push(pending);
-      }
-    }
-
-    const results = [
-      ...(await Promise.allSettled(blockRequests)),
-      ...(await Promise.allSettled(missingRequests)),
-    ];
-
-    // Perform retries if a block was interrupted by a previous signal
-    const abortedBlockRequests: Promise<void>[] = [];
-    const abortedBlockIds = allBlockIds.filter(
-      (id) => this.abortedBlockIds.has(id) || !this.blockCache.has(id),
-    );
-    for (const id of abortedBlockIds) {
-      this.blockIdsToFetch.add(id);
-    }
-
-    if (abortedBlockIds.length > 0 && signal && !signal.aborted) {
-      this.fetchBlocks();
-      for (const blockId of abortedBlockIds) {
-        const req = this.blockRequests.get(blockId);
-        if (!req) {
-          throw new Error(`Block ${blockId} is not in the block requests`);
+  private abortGroupIfUnused(group: InFlightGroup): void {
+    if (group.waiters <= 0 && !group.controller.signal.aborted) {
+      for (const blockId of group.blockIds) {
+        if (this.inFlightBlocks.get(blockId)?.group === group) {
+          this.inFlightBlocks.delete(blockId);
         }
-        abortedBlockRequests.push(req);
       }
-      results.push(...(await Promise.allSettled(abortedBlockRequests)));
+      group.controller.abort();
+    }
+  }
+
+  private flushPendingBlocks(): void {
+    if (this.pendingBlockWaiters.size === 0) {
+      return;
     }
 
+    const blockIdsToFetch = new Set<bigint>();
+    for (const [blockId, count] of this.pendingBlockWaiters.entries()) {
+      if (count > 0 && !this.blockCache.has(blockId) && !this.inFlightBlocks.has(blockId)) {
+        blockIdsToFetch.add(blockId);
+      }
+    }
+    this.pendingBlockWaiters.clear();
+
+    if (blockIdsToFetch.size === 0) {
+      return;
+    }
+
+    const groups = this.groupBlocks(blockIdsToFetch);
+    for (const group of groups) {
+      const controller = new AbortController();
+      const groupPromise = this.source.fetchSlice(group, controller.signal);
+      // Prevent unhandled rejection when all waiters abort before settlement
+      groupPromise.catch(() => {});
+
+      const inFlightGroup: InFlightGroup = {
+        blockIds: group.blockIds,
+        controller,
+        promise: groupPromise,
+        waiters: 0,
+      };
+
+      for (const blockId of group.blockIds) {
+        const blockPromise = (async (): Promise<Block> => {
+          try {
+            const response = await groupPromise;
+            const blockOffset = blockId * this.blockSizeBig;
+            const o = safeNumber(blockOffset - response.offset);
+            const t = Math.min(o + this.blockSize, response.data.byteLength);
+            const data = response.data.slice(o, t);
+            const block = new Block(blockOffset, data.byteLength, data);
+            this.blockCache.set(blockId, block);
+            return block;
+          } finally {
+            if (this.inFlightBlocks.get(blockId)?.group === inFlightGroup) {
+              this.inFlightBlocks.delete(blockId);
+            }
+          }
+        })();
+        blockPromise.catch(() => {});
+
+        this.inFlightBlocks.set(blockId, {
+          group: inFlightGroup,
+          promise: blockPromise,
+        });
+      }
+    }
+  }
+
+  private async awaitInFlightBlocks(
+    awaitedBlocks: Array<[bigint, InFlightBlock]>,
+    signal?: AbortSignal,
+  ): Promise<Array<[bigint, PromiseSettledResult<Block>]>> {
     if (signal?.aborted) {
       throw new AbortError('Request was aborted');
     }
 
-    const blocks = allBlockIds.map((id) => this.blockCache.get(id) ?? this.evictedBlocks.get(id));
-    const failedIndices = blocks.reduce<Error[]>((acc, block, idx) => {
-      if (!block) {
-        acc.push(new Error(`Failed to fetch block ${allBlockIds[idx]}`));
-      }
-      return acc;
-    }, []);
-    if (failedIndices.length > 0) {
-      const reasons = [
-        ...new Set(
-          results
-            .filter((r): r is PromiseRejectedResult => r.status === 'rejected')
-            .map((r) => r.reason),
-        ),
-      ];
-      if (reasons.length > 0) {
-        const messages = reasons.map((r) =>
-          r && typeof r === 'object' && 'message' in r ? String(r.message) : String(r),
-        );
-        throw new AggregateError(reasons, `Request failed: ${messages.join(', ')}`);
-      }
-      throw new AggregateError(failedIndices, 'Request failed');
+    const distinctGroups = new Set<InFlightGroup>();
+    for (const [, inFlight] of awaitedBlocks) {
+      distinctGroups.add(inFlight.group);
+    }
+    for (const group of distinctGroups) {
+      group.waiters++;
     }
 
-    const requiredBlocks = new Map<bigint, Block>(zip(allBlockIds, blocks as Block[]));
+    let released = false;
+    const releaseWaiters = (allowAbort: boolean): void => {
+      if (released) {
+        return;
+      }
+      released = true;
+      for (const group of distinctGroups) {
+        group.waiters--;
+        if (allowAbort) {
+          this.abortGroupIfUnused(group);
+        }
+      }
+    };
 
-    return this.readSliceData(slices, requiredBlocks);
+    const settledPromise = Promise.allSettled(awaitedBlocks.map(([, b]) => b.promise)).then(
+      (results): Array<[bigint, PromiseSettledResult<Block>]> =>
+        awaitedBlocks.map(([id], index) => [id, results[index]]),
+    );
+
+    if (!signal) {
+      try {
+        return await settledPromise;
+      } finally {
+        releaseWaiters(false);
+      }
+    }
+
+    let onAbort: (() => void) | undefined;
+    const abortPromise = new Promise<never>((_resolve, reject) => {
+      onAbort = () => {
+        releaseWaiters(true);
+        const err = new AbortError('Request was aborted');
+        err.signal = signal;
+        reject(err);
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+
+    try {
+      return await Promise.race([settledPromise, abortPromise]);
+    } finally {
+      if (onAbort) {
+        signal.removeEventListener('abort', onAbort);
+      }
+      releaseWaiters(false);
+    }
   }
 
-  fetchBlocks(signal?: AbortSignal): void {
-    if (this.blockIdsToFetch.size === 0) {
-      return;
+  override async fetch(slices: readonly Slice[], signal?: AbortSignal): Promise<ArrayBuffer[]> {
+    if (signal?.aborted) {
+      const err = new AbortError('Request was aborted');
+      err.signal = signal;
+      throw err;
     }
 
-    const groups = this.groupBlocks(this.blockIdsToFetch);
-    const groupRequests = groups.map(async (group) => ({
-      ...group,
-      ...(await this.source.fetchSlice(group, signal)),
-    }));
+    const allBlockIds = this.collectBlockIds(slices);
+    const resolvedBlocks = new Map<bigint, Block>();
+    const failureReasons: unknown[] = [];
 
-    for (let groupIndex = 0; groupIndex < groups.length; ++groupIndex) {
-      const group = groups[groupIndex];
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const queuedByThisCall: bigint[] = [];
 
-      for (const blockId of group.blockIds) {
-        this.blockRequests.set(
-          blockId,
-          (async () => {
-            try {
-              const response = (await Promise.all(groupRequests))[groupIndex];
-              const blockOffset = blockId * this.blockSizeBig;
-              const o = safeNumber(blockOffset - response.offset);
-              const t = Math.min(o + this.blockSize, response.data.byteLength);
-              const data = response.data.slice(o, t);
-              const block = new Block(blockOffset, data.byteLength, data);
-              this.blockCache.set(blockId, block);
-              this.abortedBlockIds.delete(blockId);
-            } catch (err) {
-              if (err instanceof Error && err.name === 'AbortError') {
-                if (err instanceof AbortError) {
-                  err.signal = signal;
-                }
-                this.blockCache.delete(blockId);
-                this.abortedBlockIds.add(blockId);
+      for (const blockId of allBlockIds) {
+        if (resolvedBlocks.has(blockId)) {
+          continue;
+        }
+        const cached = this.blockCache.get(blockId);
+        if (cached) {
+          resolvedBlocks.set(blockId, cached);
+          continue;
+        }
+        const inFlight = this.inFlightBlocks.get(blockId);
+        if (!inFlight || inFlight.group.controller.signal.aborted) {
+          this.pendingBlockWaiters.set(blockId, (this.pendingBlockWaiters.get(blockId) ?? 0) + 1);
+          queuedByThisCall.push(blockId);
+        }
+      }
+
+      if (queuedByThisCall.length > 0) {
+        // Allow additional concurrent block requests to coalesce into contiguous ranges
+        await wait();
+
+        if (signal?.aborted) {
+          for (const blockId of queuedByThisCall) {
+            const count = this.pendingBlockWaiters.get(blockId);
+            if (count !== undefined) {
+              if (count <= 1) {
+                this.pendingBlockWaiters.delete(blockId);
               } else {
-                throw err;
+                this.pendingBlockWaiters.set(blockId, count - 1);
               }
-            } finally {
-              this.blockRequests.delete(blockId);
             }
-          })(),
-        );
+          }
+          const err = new AbortError('Request was aborted');
+          err.signal = signal;
+          throw err;
+        }
+
+        this.flushPendingBlocks();
+      }
+
+      const awaitedBlocks: Array<[bigint, InFlightBlock]> = [];
+      let needsRetry = false;
+
+      for (const blockId of allBlockIds) {
+        if (resolvedBlocks.has(blockId)) {
+          continue;
+        }
+        const cached = this.blockCache.get(blockId);
+        if (cached) {
+          resolvedBlocks.set(blockId, cached);
+          continue;
+        }
+        const inFlight = this.inFlightBlocks.get(blockId);
+        if (inFlight && !inFlight.group.controller.signal.aborted) {
+          awaitedBlocks.push([blockId, inFlight]);
+        } else {
+          needsRetry = true;
+        }
+      }
+
+      if (awaitedBlocks.length > 0) {
+        const settled = await this.awaitInFlightBlocks(awaitedBlocks, signal);
+        for (const [blockId, result] of settled) {
+          if (result.status === 'fulfilled') {
+            resolvedBlocks.set(blockId, result.value);
+          } else if (
+            result.reason instanceof Error &&
+            result.reason.name === 'AbortError' &&
+            !signal?.aborted
+          ) {
+            needsRetry = true;
+          } else {
+            failureReasons.push(result.reason);
+          }
+        }
+      }
+
+      if (!needsRetry || resolvedBlocks.size === allBlockIds.size) {
+        break;
       }
     }
-    this.blockIdsToFetch.clear();
+
+    if (signal?.aborted) {
+      const err = new AbortError('Request was aborted');
+      err.signal = signal;
+      throw err;
+    }
+
+    const missingErrors: Error[] = [];
+    for (const blockId of allBlockIds) {
+      if (!resolvedBlocks.has(blockId)) {
+        missingErrors.push(new Error(`Failed to fetch block ${blockId}`));
+      }
+    }
+
+    if (missingErrors.length > 0) {
+      const uniqueReasons = [...new Set(failureReasons)];
+      if (uniqueReasons.length > 0) {
+        const messages = uniqueReasons.map((r) =>
+          r && typeof r === 'object' && 'message' in r ? String(r.message) : String(r),
+        );
+        throw new AggregateError(uniqueReasons, `Request failed: ${messages.join(', ')}`);
+      }
+      throw new AggregateError(missingErrors, 'Request failed');
+    }
+
+    return this.readSliceData(slices, resolvedBlocks);
   }
 
   groupBlocks(blockIds: Set<bigint>): BlockGroup[] {
