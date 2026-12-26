@@ -34,16 +34,19 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
+      - name: Upgrade npm for staged publishing
+        run: npm install -g npm@latest
+
       - name: Prepare test data
         run: |
           docker pull ghcr.io/osgeo/gdal:ubuntu-small-latest
           docker run -i --rm -v "$PWD/test/data:/data" ghcr.io/osgeo/gdal:ubuntu-small-latest bash -c "apt-get update && apt-get -y install imagemagick libtiff-tools wget && cd /data && ./setup_data.sh"
 
-      - name: Publish to npm
+      - name: Stage publish to npm
         run: |
           PKG_VERSION="$(node -p "require('./package.json').version")"
           if [[ "$PKG_VERSION" == *-* ]]; then
-            pnpm publish --provenance --access public --no-git-checks --tag next
+            npm stage publish --provenance --access public --tag next
           else
-            pnpm publish --provenance --access public --no-git-checks
+            npm stage publish --provenance --access public
           fi
